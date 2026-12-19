@@ -134,6 +134,7 @@ class ManagedRotationTests(unittest.TestCase):
          [9000]={id=9000,name=crop,collision_type=0},[9001]={id=9001,name=crop..' Seed'},
          [9002]={id=9002,name=crop..' Roots'},[9004]={id=9004,name=crop..' Mature Roots'},
          [9006]={id=9006,name=crop..' Root Cutting'}}
+        for _,v in pairs(data)do v.level=0 end
         function getInfo(id)
          if type(id)=='string'then for _,v in pairs(data)do if v.name==id then return v end end end
          return data[id]or get(id)
@@ -178,5 +179,45 @@ class ManagedRotationTests(unittest.TestCase):
         end
         assert(api.selectPNBStand()and current==homeWorld and n==1)
         for _,s in ipairs(logs)do assert(not s:find('Home ready: FARM',1,true))end
+        """)
+    def test_high_level_crop_skips_without_path_warp_or_pnb(self):
+        l=load();l.execute("""
+        bot.level=2;getInfo(8622).level=7;actions={};order={}
+        assert(api.pass()and api.service(2,2,2)==false and api.pnb()==false and api.fetch()==false)
+        local plots,n=api.scan();assert(#plots==0 and n==0)
+        assert(#actions==0 and #order==0 and remote.begin==0)
+        """)
+    def test_zero_and_equal_item_levels_remain_allowed(self):
+        l=load();l.execute("""
+        bot.level=0;getInfo(8622).level=0;getInfo(8623).level=0
+        assert(api.service(2,2,2)and #order>0)
+        bot.level=2;getInfo(8622).level=2
+        assert(api.service(3,2,3))
+        """)
+    def test_level_is_rechecked_after_movement_before_harvest(self):
+        l=load();l.execute("""
+        bot.level=2;getInfo(8622).level=2;order={}
+        local walk=bot.findPath
+        function bot:findPath(x,y)walk(self,x,y);self.level=1 end
+        assert(api.service(2,2,2)==false and #order==0)
+        """)
+    def test_root_level_is_rechecked_after_claim_authorization(self):
+        l=load();l.execute("""
+        bot.level=2;getInfo(8626).level=2
+        function onAuthorize()getInfo(8626).level=3 end
+        assert(api.harvestRoot(3,3)==false and rootHits==0)
+        """)
+    def test_unknown_item_level_is_not_treated_as_zero(self):
+        l=load();l.execute("""
+        local info=getInfo
+        function getInfo(id)if id==8622 then return{id=8622,name='Bountiful Flowering Lattice'}end;return info(id)end
+        actions={};assert(api.pass()and not api.pnb()and #actions==0)
+        """)
+    def test_level_raise_makes_skipped_crop_eligible_on_next_pass(self):
+        l=load();l.execute("""
+        bot.level=1;getInfo(8622).level=2;order={}
+        assert(api.pass()and #order==0)
+        bot.level=2
+        assert(api.pass()and #order>0,'level guard must not cache a skipped crop forever')
         """)
 if __name__=='__main__':unittest.main()

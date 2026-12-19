@@ -207,3 +207,7 @@ function bot:drop(id,n)
  actions[#actions+1]={'drop',id,n,current.name}
  inventory[id]=inventory[id]-n;object(current,id,n,self.x+1,self.y)
 end
+
+bot.level=99
+local baseInfo=getInfo
+function getInfo(id)local v=baseInfo(id);if v and v.level==nil then v.level=0 end;return v end

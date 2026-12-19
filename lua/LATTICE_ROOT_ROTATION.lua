@@ -140,6 +140,20 @@ local function info(id)
  local ok,value=pcall(getInfo,id)
  if ok then return value end
 end
+local levelSkipNotes={}
+local function itemLevelAllowed(id)
+ local item=info(id)
+ local ok,required=pcall(function()return item and item.level end)
+ local level=bot.level
+ if ok and type(required)=="number"and type(level)=="number"and(required==0 or required<=level)then return true end
+ local key=tostring(id)..":"..tostring(required)..":"..tostring(level)
+ if not levelSkipNotes[key]then
+  levelSkipNotes[key]=true
+  log("Level skip: item="..tostring(id).." requires="..tostring(required).." bot="..tostring(level))
+ end
+ return false
+end
+local function cropLevelAllowed()return itemLevelAllowed(BLOCK)and itemLevelAllowed(SEED)end
 local function open(t)
  if not t then return false end
  if t.fg==0 or t.fg==6 or treePairs[t.fg]then return true end
@@ -424,6 +438,7 @@ local function collectFarmItem(id)
  end
 end
 local function fetchSeeds()
+ if not cropLevelAllowed()then return false end
  if count(SEED)>0 then seedStockEmpty=false;return true end
  if count(BLOCK)>0 then return false end -- PNB carried blocks before an external refill
  if seedStockEmpty then return false end
@@ -469,10 +484,12 @@ end
 
 local function close(x,y)return math.max(math.abs(bot.x-x),math.abs(bot.y-y))<=2 end
 local function harvestRoot(x,y,anchor)
+ if not itemLevelAllowed(MATURE)then return false end
  -- Reuse the tree batch's anchor above the roots. Never path into a solid root.
  anchor=anchor or x
  if math.abs(anchor-x)>2 then return false end
  for attempt=1,(CONFIG.roots and CONFIG.roots.max_hits or 4)do
+  if not itemLevelAllowed(MATURE)then return false end
   farm()
   local t,above=tile(x,y),tile(x,y-1)
   if not t or t.fg~=MATURE then return true end
@@ -483,14 +500,14 @@ local function harvestRoot(x,y,anchor)
   end
   guard();t,above=tile(x,y),tile(x,y-1)
   if not t or t.fg~=MATURE then return true end
-  if not above or above.fg~=0 or not access(x,y)or not close(x,y)then return false end
+  if not above or above.fg~=0 or not access(x,y)or not close(x,y)or not itemLevelAllowed(t.fg)then return false end
   if REMOTE then
    if not REMOTE:beginRoot(FARM,x,y)then return false end
    -- The HTTP exchange can deliver a tile update: reread AFTER ownership checks.
    guard();if not REMOTE:authorizeRoot()then return false end
    t,above=tile(x,y),tile(x,y-1)
    if not t or t.fg~=MATURE then return true end
-   if not above or above.fg~=0 or not access(x,y)or not close(x,y)then return false end
+   if not above or above.fg~=0 or not access(x,y)or not close(x,y)or not itemLevelAllowed(t.fg)then return false end
    REMOTE:setPhase("harvesting_root")
   end
   local sent=elapsed
@@ -506,11 +523,15 @@ local function harvestRoot(x,y,anchor)
  if live and live.fg==MATURE then note("Mature root unchanged after 4 hits: "..x..","..y.."; revisit next pass");return false end
  return true
 end
+local function plotLevelAllowed(t,s)
+ return cropLevelAllowed()and(not s or s.fg~=MATURE or itemLevelAllowed(MATURE))
+end
 local function plotService(x,y,anchor,plantOnly)
+ if not cropLevelAllowed()then return false end
  if REMOTE then REMOTE:setPhase(plantOnly and "planting"or "harvesting_tree")end
  farm()
  local t,s=tile(x,y),tile(x,y+1)
- if not t or not support(s)or(t.fg~=0 and t.fg~=SEED)then return false end
+ if not t or not support(s)or(t.fg~=0 and t.fg~=SEED)or not plotLevelAllowed(t,s)then return false end
  if plantOnly and t.fg==SEED then return true end
  if t.fg==SEED and not ready(t)then return false end
  -- Empty planting-only work needs seeds before movement. A mature root is
@@ -518,17 +539,18 @@ local function plotService(x,y,anchor,plantOnly)
  if t.fg==0 and s.fg~=MATURE and count(SEED)==0 then
   if not fetchSeeds()then return false end
   farm();t,s=tile(x,y),tile(x,y+1)
-  if not t or not support(s)or(t.fg~=0 and t.fg~=SEED)then return false end
+  if not t or not support(s)or(t.fg~=0 and t.fg~=SEED)or not plotLevelAllowed(t,s)then return false end
   if plantOnly and t.fg==SEED then return true end
   if t.fg==SEED and not ready(t)then return false end
  end
  if not walk(anchor,y)then return false end
  while true do
   farm();t,s=tile(x,y),tile(x,y+1)
-  if not t or not support(s)or not access(x,y)or not close(x,y)then return false end
+  if not t or not support(s)or not access(x,y)or not close(x,y)or not plotLevelAllowed(t,s)then return false end
   if t.fg==SEED then
    if plantOnly or not ready(t)then return true end
    if count(BLOCK)>=200 then return false end
+   if not itemLevelAllowed(t.fg)or not cropLevelAllowed()then return false end
    bot:hit(x,y);delay("harvest")
    -- Re-read both tiles after every hit. No planting before root maturity is checked.
   elseif t.fg==0 then
@@ -545,11 +567,13 @@ local function plotService(x,y,anchor,plantOnly)
    farm();t,s=tile(x,y),tile(x,y+1)
    if not t or t.fg~=0 or not support(s)or s.fg==MATURE or not access(x,y)or not close(x,y)then return false end
    if REMOTE then REMOTE:setPhase("planting")end
+   if not cropLevelAllowed()then return false end
    bot:place(x,y,SEED);delay("plant")
   else return false end
  end
 end
 local function scanPlots()
+ if not cropLevelAllowed()then return{},0 end
  farm();local result,empty={},0
  for _,s in pairs(bot:getWorld():getTiles())do
   local x,y=s.x,s.y-1
@@ -557,7 +581,7 @@ local function scanPlots()
    -- Every valid support is considered, including Y1 soil -> Y0 trees.
    -- No row, edge-column or PNB-stand planting exclusions.
    local t=tile(x,y)
-   if t and(t.fg==0 or t.fg==SEED)and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)then
+   if t and(t.fg==0 or t.fg==SEED)and plotLevelAllowed(t,s)and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)then
     if t.fg==0 then empty=empty+1 end
     if t.fg==0 or ready(t)then result[#result+1]={x=x,y=y}end
    end
@@ -708,6 +732,7 @@ local function approachPNBBlock(x,y)
  return false
 end
 local function clearHomePNBTiles()
+ if not itemLevelAllowed(BLOCK)then return false end
  if not useHomePNB()then return end
  while true do
   home()
@@ -733,6 +758,7 @@ local function clearHomePNBTiles()
     if not t or(t.fg~=BLOCK and not(t.fg==0 and t.bg==BLOCK))or not access(p.x,p.y)
      or(bot.x==p.x and bot.y==p.y)or not open(tile(bot.x,bot.y))or not close(p.x,p.y)then break end
     local fg,bg=t.fg,t.bg
+    if not itemLevelAllowed(BLOCK)then return false end
     bot:hit(p.x,p.y);delay("hit")
     local live=tile(p.x,p.y)
     if live and(live.fg~=fg or live.bg~=bg)then changed=true;unchanged=0
@@ -766,6 +792,7 @@ local function collectPNBOutputs()
  return true
 end
 local function pnb()
+ if not itemLevelAllowed(BLOCK)then return false end
  if REMOTE then REMOTE:releaseRoot();REMOTE:setPhase("pnb")end
  -- Clear old placed blocks of this crop even if there are none left carried.
  if useHomePNB()then home();clearHomePNBTiles()end
@@ -783,9 +810,11 @@ local function pnb()
     local shouldAct=(phase==1 and t.fg==0 and t.bg==0 and count(BLOCK)>0)
      or(phase==2 and(t.fg==BLOCK or t.bg==BLOCK))
     if shouldAct then
+     if not itemLevelAllowed(BLOCK)then return false end
      if not walk(stand.x,stand.y)then note("PNB stand unreachable");return finish(false)end
      pnbWorld()
      if bot.x~=stand.x or bot.y~=stand.y or not footprintSafe(stand,true)then return finish(false)end
+     if not itemLevelAllowed(BLOCK)then return false end
      t=tile(p.x,p.y);local before,beforeBG=t.fg,t.bg
      if phase==1 and before==0 and beforeBG==0 and count(BLOCK)>0 then
       pnbPending=true;bot:place(p.x,p.y,BLOCK);delay("place");worked=true
@@ -867,7 +896,7 @@ end
 
 local function plotPending(p)
  local t,s=tile(p.x,p.y),tile(p.x,p.y+1)
- return t and support(s)and(t.fg==0 or ready(t))and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)
+ return t and support(s)and plotLevelAllowed(t,s)and(t.fg==0 or ready(t))and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)
 end
 local function fillEmptyPlots()
  local plots=scanPlots()
@@ -890,6 +919,12 @@ local function fillEmptyPlots()
  return true
 end
 local function farmPass()
+ waitOnline()
+ if not cropLevelAllowed()then
+  if REMOTE then REMOTE:releaseRoot()end
+  note("Skip farm "..FARM..": crop level unavailable or above bot level; recheck next rotation")
+  return true
+ end
  farm()
  if REMOTE and REMOTE.visitAllowed and not REMOTE:visitAllowed(FARM,BLOCK,SEED,currentFarmIndex)then
   REMOTE:releaseRoot()
@@ -973,9 +1008,10 @@ local function nextFarm()
  if nextIndex~=currentFarmIndex or configChanged then
   log("Farm pass finished: "..previous.."; next="..nextIndex.."/"..#CONFIG.farms)
   initialize(nextIndex)
-  farm()
+  if cropLevelAllowed()then farm()end
  else
-  farm();note("Farm pass finished; waiting for ready trees");pause(500)
+  if cropLevelAllowed()then farm();note("Farm pass finished; waiting for ready trees")end
+  pause(500)
  end
 end
 local function run()
