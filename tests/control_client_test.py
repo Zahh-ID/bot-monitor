@@ -62,13 +62,13 @@ class ClientTests(unittest.TestCase):
     def test_denied_claim_never_authorizes_hit_and_is_backed_off(self):
         l=load();l.execute("client:initialConfig();server.grant=false;assert(not client:beginRoot('TEST',1,3));assert(not client:authorizeRoot());assert(not client:beginRoot('TEST',2,3));local n=0;for _,r in ipairs(requests)do if r.action=='claim'then n=n+1 end end;assert(n==1)")
     def test_network_failure_stops_root_authorization(self):
-        l=load();l.execute("client:initialConfig();assert(client:beginRoot('TEST',1,3));server.fail=true;client:sync(true);assert(not client:authorizeRoot())")
+        l=load();l.execute("client:initialConfig();assert(client:beginRoot('TEST',1,3));server.fail=true;client:advance(3000);client:sync(true);assert(not client:authorizeRoot())")
     def test_expired_renewal_discards_claim(self):
         l=load();l.execute("client:initialConfig();assert(client:beginRoot('TEST',1,3));client:advance(9000);server.renewFail=true;assert(not client:authorizeRoot());assert(client.claim==nil)")
     def test_pause_releases_claim_and_old_permit_is_not_reused_on_resume(self):
         l=load();l.execute("""
         client:initialConfig();assert(client:beginRoot('TEST',1,3))
-        server.mode='paused';client:sync(true)
+        server.mode='paused';client:advance(3000);client:sync(true)
         function onSleep()if clock>=1000 then server.mode='running'end end
         client:checkpoint();assert(client.claim==nil and not client:authorizeRoot())
         local released=false;for _,r in ipairs(requests)do if r.action=='release'then released=true end end;assert(released)
@@ -77,21 +77,117 @@ class ClientTests(unittest.TestCase):
         l=load();l.execute("""
         client:initialConfig();client:applied()
         server.config.farms={{id='b',world='NEXT',door='ID2',item_id=8622},{id='a',world='TEST',door='ID',item_id=8622}}
-        server.revision=2
+        server.revision=2;client:advance(3000)
         local c,i=client:nextVisit({},1)
         assert(i==1 and c.farms[1]=='NEXT|ID2|8622'and client.appliedRevision==1)
         client:applied();assert(client.appliedRevision==2)
         """)
     def test_removed_current_farm_continues_at_next_valid_position(self):
-        l=load();l.execute("client:initialConfig();server.config.farms={{id='b',world='NEXT',door='ID2',item_id=8622}};local c,i=client:nextVisit({},1);assert(i==1 and c.farms[1]=='NEXT|ID2|8622')")
+        l=load();l.execute("client:initialConfig();server.config.farms={{id='b',world='NEXT',door='ID2',item_id=8622}};client:advance(3000);local c,i=client:nextVisit({},1);assert(i==1 and c.farms[1]=='NEXT|ID2|8622')")
     def test_removed_or_changed_crop_visit_is_no_longer_worked(self):
-        l=load();l.execute("client:initialConfig();assert(client:visitAllowed('TEST',8622,8623,1));server.config.farms={};client:sync(true);assert(not client:visitAllowed('TEST',8622,8623,1))")
+        l=load();l.execute("client:initialConfig();assert(client:visitAllowed('TEST',8622,8623,1));server.config.farms={};client:advance(3000);client:sync(true);assert(not client:visitAllowed('TEST',8622,8623,1))")
     def test_no_enabled_farms_returns_for_cleanup_then_resumes_at_first_added_visit(self):
-        l=load();l.execute("client:initialConfig();server.config.farms={};local c,i=client:nextVisit({},1);assert(#c.farms==0 and i==nil);server.config.farms={{id='new',world='NEXT',door='ID',item_id=8622}};local n,j=client:waitForVisit();assert(j==1 and n.farms[1]=='NEXT|ID|8622')")
+        l=load();l.execute("client:initialConfig();server.config.farms={};client:advance(3000);local c,i=client:nextVisit({},1);assert(#c.farms==0 and i==nil);server.config.farms={{id='new',world='NEXT',door='ID',item_id=8622}};local n,j=client:waitForVisit();assert(j==1 and n.farms[1]=='NEXT|ID|8622')")
     def test_command_polling_does_not_resend_unchanged_inventory_until_heartbeat(self):
-        l=load();l.execute("client:initialConfig();client:applied();client:sync(true);client:advance(1000);client:sync(false);assert(requests[#requests].report==nil);client:advance(10000);client:sync(false);assert(requests[#requests].report~=nil)")
+        l=load();l.execute("client:initialConfig();client:applied();client:advance(3000);client:sync(true);client:advance(3000);client:sync(false);assert(requests[#requests].report==nil);client:advance(10000);client:sync(false);assert(requests[#requests].report~=nil)")
     def test_command_acknowledgement_and_completion(self):
-        l=load();l.execute("server.commands={{_id='cmd',seq=1,action='start'}};client:initialConfig();client:sync(true);local found=false;for _,r in ipairs(requests)do for _,a in ipairs(r.acks or{})do if a.id=='cmd'and a.status=='completed'then found=true end end end;assert(found)")
+        l=load();l.execute("server.commands={{_id='cmd',seq=1,action='start'}};client:initialConfig();client:advance(3000);client:sync(true);local found=false;for _,r in ipairs(requests)do for _,a in ipairs(r.acks or{})do if a.id=='cmd'and a.status=='completed'then found=true end end end;assert(found)")
     def test_completed_storage_observation_does_not_fabricate_counts(self):
-        l=load();l.execute("client:initialConfig();function bot:getWorld()return{name='STORE',getObjects=function()return{{id=8677,count=200},{id=8671,count=10}}end}end;client:storage('STORE');local r=requests[#requests].report.storage;assert(r.items['8677']==200 and r.items['8671']==10 and r.stacks==2)")
+        l=load();l.execute("client:initialConfig();function bot:getWorld()return{name='STORE',getObjects=function()return{{id=8677,count=200},{id=8671,count=10}}end}end;client:advance(3000);client:storage('STORE');local r=requests[#requests].report.storage;assert(r.items['8677']==200 and r.items['8671']==10 and r.stacks==2)")
+    def test_forced_sync_bursts_cannot_bypass_polling_limit(self):
+        l=load();l.execute("""
+        client:initialConfig();local before=#requests
+        for i=1,500 do client:sync(true)end
+        assert(#requests==before,'forced calls must not bypass the sync interval')
+        for i=1,600 do client:advance(100);client:sync(true)end
+        assert(#requests-before<=20,'stalled loop sent too many sync requests')
+        """)
+    def test_claim_rate_limit_applies_across_different_root_batches(self):
+        l=load();l.execute("""
+        client:initialConfig();server.grant=false
+        for i=1,100 do assert(not client:beginRoot('TEST',i*5,3))end
+        local n=0;for _,r in ipairs(requests)do if r.action=='claim'then n=n+1 end end
+        assert(n==1,'per-resource denial cooldown alone is insufficient')
+        client:advance(1000);assert(not client:beginRoot('TEST',505,3))
+        n=0;for _,r in ipairs(requests)do if r.action=='claim'then n=n+1 end end;assert(n==2)
+        """)
+    def test_transport_failure_backoff_blocks_all_action_types(self):
+        l=load();l.execute("""
+        client:initialConfig();server.fail=true
+        client:request('claim',{});local n=#requests
+        for i=1,100 do for _,a in ipairs({'register','sync','claim','renew','release'})do client:request(a,{})end end
+        assert(#requests==n and not client.healthy)
+        client:advance(4999);client:request('sync',{});assert(#requests==n)
+        client:advance(1);client:request('sync',{});assert(#requests==n+1)
+        client:advance(9999);client:request('sync',{});assert(#requests==n+1)
+        client:advance(1);client:request('sync',{});assert(#requests==n+2)
+        """)
+    def test_registration_conflict_honors_session_retry_delay(self):
+        l=load();l.execute("""
+        local original=response;local n=0
+        function response(action,p)
+         if action=='register'then n=n+1;if n==1 then return 409,{error='live session',retry_ms=90000}end end
+         return original(action,p)
+        end
+        client:initialConfig();assert(n==2 and clock>=90000)
+        """)
+    def test_registration_failure_retries_exponentially(self):
+        l=load();l.execute("""
+        local original=response;local n=0
+        function response(action,p)
+         if action=='register'then n=n+1;if n<=3 then return 503,{error='unavailable'}end end
+         return original(action,p)
+        end
+        client:initialConfig();assert(n==4 and clock>=35000)
+        """)
+    def test_lost_claim_reply_reuses_request_id_after_backoff(self):
+        l=load();l.execute("""
+        client:initialConfig()
+        local original=response;local n=0;local id
+        function response(action,p)
+         if action=='claim'then
+          n=n+1
+          if n==1 then id=p.request_id;return 503,{error='reply lost'}end
+          assert(p.request_id==id,'claim retry must retain its idempotency key')
+         end
+         return original(action,p)
+        end
+        assert(not client:beginRoot('TEST',1,3))
+        client:advance(5000);client:sync(true)
+        assert(not client:beginRoot('TEST',6,3),'uncertain claim must be resolved before another batch')
+        assert(client:beginRoot('TEST',1,3)and n==2)
+        """)
+    def test_queued_storage_reports_survive_sync_throttle(self):
+        l=load();l.execute("""
+        client:initialConfig()
+        function bot:getWorld()return{name='STORE',getObjects=function()return{{id=8677,count=200}}end}end
+        client:storage('A');client:storage('B')
+        assert(client.storageReports.A and client.storageReports.B)
+        client:advance(3000);client:sync(true)
+        client:advance(3000);client:sync(true)
+        local worlds={}
+        for _,r in ipairs(requests)do if r.report and r.report.storage then worlds[r.report.storage.world]=r.report.storage.items['8677']end end
+        assert(worlds.A==200 and worlds.B==200)
+        """)
+    def test_native_exception_does_not_leave_request_in_flight(self):
+        l=load();l.execute("""
+        client:initialConfig();HttpClient.new=function()error('native failure')end
+        assert(client:request('sync')==nil)
+        assert(not client.inFlight and not client.healthy and client.retryAt>client.elapsed)
+        """)
+    def test_deferred_roots_resume_polling_after_api_recovers(self):
+        l=load();l.execute("""
+        client:initialConfig();server.fail=true;client:advance(3000);client:sync(true)
+        assert(not client:rootReady('TEST',1,3))
+        server.fail=false;client:advance(10000)
+        assert(client:rootReady('TEST',1,3)and client.healthy,'root deferral must not prevent recovery polling')
+        """)
+    def test_uncertain_old_batch_does_not_block_new_farms_forever(self):
+        l=load();l.execute("""
+        client:initialConfig();local original=response
+        function response(action,p)if action=='claim'then return 503,{error='reply lost'}end;return original(action,p)end
+        assert(not client:beginRoot('TEST',1,3))
+        response=original;client:advance(40000);client:sync(true)
+        assert(client:beginRoot('TEST',6,3),'uncertain claim must expire after its lease and settling window')
+        """)
 if __name__=='__main__':unittest.main()

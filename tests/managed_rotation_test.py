@@ -236,4 +236,11 @@ class ManagedRotationTests(unittest.TestCase):
         function bot:say()error('home arrived during cooldown; no new command needed')end
         assert(api.selectPNBStand()and current==homeWorld)
         """)
+    def test_claim_backoff_does_not_path_to_empty_mature_root(self):
+        l=load();l.execute("""
+        function remote:rootReady()return false end
+        actions={};order={}
+        assert(not api.service(3,2,3)and not api.harvestRoot(3,3))
+        assert(#actions==0 and #order==0 and remote.begin==0)
+        """)
 if __name__=='__main__':unittest.main()

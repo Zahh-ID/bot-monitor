@@ -485,6 +485,7 @@ end
 local function close(x,y)return math.max(math.abs(bot.x-x),math.abs(bot.y-y))<=2 end
 local function harvestRoot(x,y,anchor)
  if not itemLevelAllowed(MATURE)then return false end
+ if REMOTE and REMOTE.rootReady and not REMOTE:rootReady(FARM,x,y)then return false end
  -- Reuse the tree batch's anchor above the roots. Never path into a solid root.
  anchor=anchor or x
  if math.abs(anchor-x)>2 then return false end
@@ -532,6 +533,7 @@ local function plotService(x,y,anchor,plantOnly)
  farm()
  local t,s=tile(x,y),tile(x,y+1)
  if not t or not support(s)or(t.fg~=0 and t.fg~=SEED)or not plotLevelAllowed(t,s)then return false end
+ if t.fg==0 and s.fg==MATURE and REMOTE and REMOTE.rootReady and not REMOTE:rootReady(FARM,x,y+1)then return false end
  if plantOnly and t.fg==SEED then return true end
  if t.fg==SEED and not ready(t)then return false end
  -- Empty planting-only work needs seeds before movement. A mature root is

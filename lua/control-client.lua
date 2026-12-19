@@ -1,6 +1,6 @@
 -- Native Lucifer HttpClient only. Never modifies HTTP or bot proxy settings.
 return function(options)
- local self={elapsed=0,nextPoll=0,phase='idle',mode='paused',revision=0,appliedRevision=0,acks={},denied={},sequence=0,healthy=false}
+ local self={elapsed=0,nextPoll=0,phase='idle',mode='paused',revision=0,appliedRevision=0,acks={},denied={},sequence=0,healthy=false,retryAt=0,failures=0,nextSyncAllowed=0,nextRootRequest=0,storageReports={}}
  local bot=getBot()
  bot.auto_reconnect=true
  for _,key in ipairs({'auto_farm','auto_plant','auto_harvest','auto_transfer','rotation'})do
@@ -16,20 +16,36 @@ return function(options)
  function self:advance(ms)self.elapsed=self.elapsed+math.max(1,ms)end
  function self:wait(ms)sleep(ms);self:advance(ms)end
  function self:request(action,extra)
+  if self.inFlight then return nil,'HTTP request already pending',0 end
+  if self.elapsed<self.retryAt then return nil,self.retryError or'HTTP retry backoff',0 end
   local payload={protocol='bountiful-root-rotation/v1',action=action,bot_index=self.index,instance=self.instance,session=self.session,generation=self.generation}
   for k,v in pairs(extra or {})do payload[k]=v end
-  local http=HttpClient.new()
-  http.url=options.url:gsub('/$','')..'/api/worker'
-  http:setMethod(Method.post);http.headers={['Content-Type']='application/json',['Authorization']='Bearer '..options.token};http.content=JSON.encode(payload)
-  local ok,r=pcall(function()return http:request()end)
-  if not ok or not r or(r.error and r.error~=0)then self.healthy=false;return nil,'native HTTP transport failed',0 end
+  self.inFlight=true
+  local ok,r=pcall(function()
+   local http=HttpClient.new()
+   http.url=options.url:gsub('/$','')..'/api/worker'
+   http:setMethod(Method.post);http.timeout=10
+   http.headers={['Content-Type']='application/json',['Authorization']='Bearer '..options.token};http.content=JSON.encode(payload)
+   return http:request()
+  end)
+  self.inFlight=false
+  local function failed(message,status,data)
+   self.healthy=false;self.failures=self.failures+1;self.retryError=tostring(message)
+   local backoff=math.min(60000,5000*2^math.min(4,self.failures-1))
+   if data and type(data.retry_ms)=='number'then backoff=math.max(backoff,math.min(90000,data.retry_ms))end
+   self.retryAt=self.elapsed+backoff
+   return nil,self.retryError,status
+  end
+  if not ok or not r or(r.error and r.error~=0)then return failed('native HTTP transport failed',0)end
   local decoded,data=pcall(JSON.decode,r.body or '')
-  if r.status<200 or r.status>=300 or not decoded then self.healthy=false;return nil,decoded and data.error or('HTTP '..tostring(r.status)),r.status end
+  if r.status<200 or r.status>=300 or not decoded or type(data)~='table'then
+   return failed(decoded and type(data)=='table'and data.error or('HTTP '..tostring(r.status)),r.status,decoded and type(data)=='table'and data or nil)
+  end
   if type(data.server_time)=='number'then
    if self.lastServerTime then self.elapsed=math.max(self.elapsed,self.lastServerLocal+math.max(0,data.server_time-self.lastServerTime))end
    self.lastServerTime=data.server_time;self.lastServerLocal=self.elapsed
   end
-  self.healthy=true;return data
+  self.healthy=true;self.failures=0;self.retryAt=0;self.retryError=nil;return data
  end
  function self:accept(r)
   self.generation=r.generation or self.generation;self.revision=r.revision or self.revision;self.mode=r.mode or self.mode;self.remoteConfig=r.config or self.remoteConfig
@@ -48,6 +64,8 @@ return function(options)
   return r
  end
  function self:sync(force)
+  if not self.session then return false end
+  if self.elapsed<self.nextSyncAllowed or self.elapsed<self.retryAt then return self.healthy end
   if not force and self.elapsed<self.nextPoll then return self.healthy end
   local polling=self.remoteConfig and self.remoteConfig.settings.polling
   local report
@@ -55,16 +73,19 @@ return function(options)
    or self.elapsed>=(self.nextHeartbeat or 0)then report=self:snapshot()end
   local acks=self.acks
   local r,err,status=self:request('sync',{report=report,acks=acks})
-  self.nextPoll=self.elapsed+(polling and polling.commands_ms or 10000)
+  local gap=math.max(3000,polling and polling.commands_ms or 10000)
+  self.nextPoll=self.elapsed+gap;self.nextSyncAllowed=self.nextPoll
   if not r then
    if status==403 or status==401 then self.mode='paused'end
-   if status==409 then self.session=nil;self.mode='paused'end
+   if status==409 then self.session=nil;self.claim=nil;self.pendingClaim=nil;self.mode='paused'end
    if err~=self.lastError then log('API unavailable: '..tostring(err)..'; root punches suspended');self.lastError=err end
    return false
   end
   self.acks={};self.lastError=nil
   if report then
-   self.storageReport=nil;self.lastReportPhase=self.phase;self.lastReportRevision=self.appliedRevision
+   if report.storage then self.storageReports[report.storage.world]=nil end
+   self.storageReport=nil;for _,pending in pairs(self.storageReports)do self.storageReport=pending;break end
+   self.lastReportPhase=self.phase;self.lastReportRevision=self.appliedRevision
    self.nextHeartbeat=self.elapsed+(polling and polling.heartbeat_ms or 30000)
   end
   self:accept(r);return true
@@ -80,8 +101,8 @@ return function(options)
    self:releaseRoot()
    while not self.session do
     local r,err=self:request('register',{name=bot.name})
-    if r then self.session=r.session;self:accept(r);self.nextPoll=0
-    else if err~=self.lastError then log(tostring(err));self.lastError=err end;self:wait(1000)end
+    if r then self.session=r.session;self:accept(r);self.nextPoll=0;self.nextSyncAllowed=0;log('Registered bot '..self.index..'; dashboard mode='..self.mode)
+    else if err~=self.lastError then log('Bot '..self.index..' ('..tostring(bot.name)..'): '..tostring(err)..'; retry in '..math.ceil(math.max(1000,self.retryAt-self.elapsed)/1000)..'s');self.lastError=err end;self:wait(math.max(1000,self.retryAt-self.elapsed))end
    end
   end
   self:sync(false)
@@ -135,16 +156,35 @@ return function(options)
   self.appliedRevision=self.pendingAppliedRevision or self.appliedRevision
   self.pendingAppliedRevision=nil
  end
+ function self:rootReady(world,x,y)
+  self:checkpoint() -- keep recovery/commands polling even when every root is deferred
+  local roots=self.remoteConfig and self.remoteConfig.settings.roots
+  if not roots or not roots.enabled or not self.healthy or self.mode~='running'or self.elapsed<self.retryAt then return false end
+  local key=world..':'..y..':'..math.floor(x/5)
+  if self.denied[key]and self.elapsed<self.denied[key]then return false end
+  if self.pendingClaim and self.elapsed>=self.pendingClaim.expires then self.pendingClaim=nil end
+  if self.pendingClaim and self.pendingClaim.key~=key then return false end
+  return(self.claim and self.claim.key==key)or self.elapsed>=self.nextRootRequest
+ end
  function self:beginRoot(world,x,y)
   self:checkpoint()
   local roots=self.remoteConfig.settings.roots
-  if not roots.enabled or not self.healthy then return false end
+  if not self:rootReady(world,x,y)then return false end
   local key=world..':'..y..':'..math.floor(x/5)
-  if self.denied[key]and self.elapsed<self.denied[key]then return false end
   if self.claim and self.claim.key==key then return self:authorizeRoot()end
-  self:releaseRoot();self.sequence=self.sequence+1
-  local r=self:request('claim',{world=world,x=x,y=y,request_id=self.instance..':'..self.sequence})
-  if not r or not r.granted then self.denied[key]=self.elapsed+(r and r.retry_ms or 3000);self.phase='waiting_claim';return false end
+  self:releaseRoot()
+  if not self.pendingClaim then
+   self.sequence=self.sequence+1;self.pendingClaim={key=key,id=self.instance..':'..self.sequence,expires=self.elapsed+(roots.lease_ms or 30000)+(roots.settle_ms or 3000)+2000}
+  end
+  local r,err=self:request('claim',{world=world,x=x,y=y,request_id=self.pendingClaim.id})
+  self.nextRootRequest=self.elapsed+1000
+  if not r then
+   self.phase='waiting_claim'
+   if err~=self.lastClaimError then log('Root claim suspended: '..tostring(err));self.lastClaimError=err end
+   return false
+  end
+  self.pendingClaim=nil;self.lastClaimError=nil
+  if not r.granted then self.denied[key]=self.elapsed+math.max(1000,r.retry_ms or 3000);self.phase='waiting_claim';return false end
   r.key=key;r.deadline=self.elapsed+math.max(0,r.remaining_ms-2000);r.renewAt=self.elapsed+roots.renew_ms;self.claim=r
   self.phase='harvesting_root';return self:authorizeRoot()
  end
@@ -162,7 +202,9 @@ return function(options)
  function self:storage(world)
   local items,stacks={},0
   for _,o in pairs(bot:getWorld():getObjects())do items[tostring(o.id)]=(items[tostring(o.id)]or 0)+(o.count or 1);stacks=stacks+1 end
-  self.storageReport={world=world,items=items,stacks=stacks};self:sync(true)
+  local snapshot={world=world,items=items,stacks=stacks};self.storageReports[world]=snapshot
+  if not self.storageReport or self.storageReport.world==world then self.storageReport=snapshot end
+  self:sync(true)
  end
  function self:error(message)
   self:releaseRoot();self.phase='error';self.provider=function()return{message=tostring(message):sub(1,400)}end
