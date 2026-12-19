@@ -1,35 +1,11 @@
+-- Managed v2 component: run the combined ROOT_ROTATION_MANAGED.lua on each bot.
 -- Lucifer Bountiful Blast crop/root rotation; item selected by each farm entry.
--- Configure new farms, seed storage and pack/root-cutting storage before running.
-local CONFIG={
- farms={
- 
-  "TKBLP|COKZAHH|8694",
-  "XWSJE|COKZAHH|8646",
-  "HQDZO|COKZAHH|8670",
-  "ETLXI|COKZAHH|8622",
-  "ZDJWU|COKZAHH|8622",
-  "OVWUL|COKZAHH|8694",
-  "LMOJN|COKZAHH|8676", -- Bountiful Bamboo Platform
-  "BLGYB|COKZAHH|8700",
- }, -- WORLD|DOOR|BLOCK_OR_SEED_ID
- farm_door="COKZAHH",start_index=1,
- seed_storage={world="444DE",door="cokzahh",start_x=1,end_x=98,start_y=21,min_y=1},
- seed_storages={ -- keyed by crop seed ID; pickup and profit drops use the same world
-  [8623]={world="444DE",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
-  [8695]={world="ZAHHSOIL",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
-  [8671]={world="ZAHHBAMBOO",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
-  [8677]={world="ZAHHBAMBOO",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
-  [8647]={world="ZAHHJUNGLE",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
-  -- Add intermediate seed destinations here later, keyed by seed ID or exact crop name.
-  [8700]={world="ZAHHMONKS",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
- },
- pack_storage={world="444DA",door="cokzahh",start_x=1,end_x=98,start_y=23,min_y=1},
- seed_store_at=180,seed_store_batch=100,seed_reserve=80,
- cutting_store_at=100,collect_range=10,
-}
+-- Farm order, seed destinations, storage and thresholds come from the monitor.
 local REMOTE=ROTATION_REMOTE or rawget(_G,"ROTATION_REMOTE")
-if REMOTE then CONFIG=REMOTE:initialConfig()end
+assert(REMOTE and REMOTE.tileReservations,"Run the combined v2 ROOT_ROTATION_MANAGED.lua to use tile reservations")
+local CONFIG=REMOTE:initialConfig()
 local bot=getBot()
+local function pnbLimit()return CONFIG.work and CONFIG.work.pnb_blocks or 180 end
 local BLOCK,SEED,ROOT,MATURE,CUTTING
 local SOIL=8772
 local GROW_SPRAY=228
@@ -91,6 +67,7 @@ local function access(x,y)
  return value==true or value==1 or value==2
 end
 local function waitOnline()
+ if not online()then REMOTE:releaseWork()end
  local reconnected=false
  while not online()do
   if REMOTE then REMOTE:setPhase("connecting");REMOTE:checkpoint()end
@@ -554,7 +531,7 @@ local function plotLevelAllowed(t,s)
  return cropLevelAllowed()and(not s or s.fg~=MATURE or itemLevelAllowed(MATURE))
 end
 local function plotMoveNeeded(x,y,plantOnly)
- if not present(FARM)then return false end
+ if not present(FARM)or not REMOTE:authorizeTile(FARM,x,y,"move")then return false end
  local t,s=tile(x,y),tile(x,y+1)
  if not t or not support(s)or not access(x,y)or not plotLevelAllowed(t,s)then return false end
  if t.fg==SEED then return not plantOnly and ready(t)and count(BLOCK)<200 end
@@ -565,6 +542,7 @@ local function plotMoveNeeded(x,y,plantOnly)
  return not(seedStockEmpty and count(SEED)==0)
 end
 local function plotService(x,y,anchor,plantOnly)
+ if not REMOTE:authorizeTile(FARM,x,y,"move")then return false end
  if not cropLevelAllowed()then return false end
  if REMOTE then REMOTE:setPhase(plantOnly and "planting"or "harvesting_tree")end
  farm()
@@ -589,8 +567,11 @@ local function plotService(x,y,anchor,plantOnly)
   if not t or not support(s)or not access(x,y)or not close(x,y)or not plotLevelAllowed(t,s)then return false end
   if t.fg==SEED then
    if plantOnly or not ready(t)then return true end
-   if count(BLOCK)>=200 then return false end
+   if count(BLOCK)>=pnbLimit()then return false end
    if not itemLevelAllowed(t.fg)or not cropLevelAllowed()then return false end
+   if not REMOTE:authorizeTile(FARM,x,y,"harvest")then return false end
+   farm();t,s=tile(x,y),tile(x,y+1)
+   if not t or t.fg~=SEED or not ready(t)or not support(s)or not access(x,y)or not close(x,y)or not cropLevelAllowed()then return false end
    bot:hit(x,y);delay("harvest")
    -- Re-read both tiles after every hit. No planting before root maturity is checked.
   elseif t.fg==0 then
@@ -608,6 +589,9 @@ local function plotService(x,y,anchor,plantOnly)
    if not t or t.fg~=0 or not support(s)or s.fg==MATURE or not access(x,y)or not close(x,y)then return false end
    if REMOTE then REMOTE:setPhase("planting")end
    if not cropLevelAllowed()then return false end
+   if not REMOTE:authorizeTile(FARM,x,y,"plant")then return false end
+   farm();t,s=tile(x,y),tile(x,y+1)
+   if not t or t.fg~=0 or not support(s)or s.fg==MATURE or not access(x,y)or not close(x,y)or count(SEED)==0 or not cropLevelAllowed()then return false end
    bot:place(x,y,SEED);delay("plant")
   else return false end
  end
@@ -684,11 +668,10 @@ local function home()
 end
 
 local function useHomePNB()
- local p=CONFIG.pnb
- if botIndex and botIndex>(p and p.home_above_index or 8)then return true end
- local item=info(BLOCK)
- return(not p or p.full_collision_home)and item and item.collision_type==1
+ -- Every bot/crop uses horizontal five-tile home PNB.
+ return true
 end
+
 local function pnbWorld()
  if useHomePNB()then home()else farm()end
 end
@@ -982,67 +965,82 @@ local function fillEmptyPlots()
  return true
 end
 local function farmPass()
- waitOnline()
- if not cropLevelAllowed()then
-  if REMOTE then REMOTE:releaseRoot()end
-  note("Skip farm "..FARM..": crop level unavailable or above bot level; recheck next rotation")
-  return true
- end
+ waitOnline();REMOTE:checkpoint()
+ if not cropLevelAllowed()then REMOTE:releaseWork();return true end
  if pnbPending and useHomePNB()then if not pnb()then return false end end
  farm()
- if REMOTE and REMOTE.visitAllowed and not REMOTE:visitAllowed(FARM,BLOCK,SEED,currentFarmIndex)then
-  REMOTE:releaseRoot()
-  if (count(BLOCK)>0 or pnbPending)and not pnb()then return false end
-  log("Current visit removed/changed; finish inventory cleanup before next configured farm")
-  visitQueue={};return true
+ if not REMOTE:visitAllowed(FARM,BLOCK,SEED,currentFarmIndex)then
+  REMOTE:releaseWork()
+  if(count(BLOCK)>0 or pnbPending)and not pnb()then return false end
+  return true
  end
- if not visitQueue then
-  local plots,empty=scanPlots() -- fresh getTiles() table for this farm visit
-  visitQueue=plots -- one visit's work, retained across PNB/storage interruptions
-  visitFilling=empty>0
-  if visitFilling then log("Plant empty plots first: "..empty.." in "..FARM)end
-  if #plots==0 then log("Farm "..FARM..": getTiles scan has no ready/empty plots; next farm")
-  else log("Farm "..FARM..": getTiles work="..#plots.."; empty="..empty)end
+ if count(BLOCK)>=pnbLimit()or(count(SEED)==0 and count(BLOCK)>0)then
+  REMOTE:releaseWork();pnb();return false
  end
- if visitFilling then
-  if not fillEmptyPlots()then return false end
-  visitFilling=false
+ if not visitQueue then visitQueue=scanPlots();log("Farm visit: "..FARM.."; candidate plots="..#visitQueue)end
+ local function pendingLists()
+  local planting,harvesting={},{}
+  for _,p in ipairs(visitQueue)do if not p.done then
+   if not plotPending(p)then p.done=true else
+    local t,s=tile(p.x,p.y),tile(p.x,p.y+1)
+    if t.fg==0 then
+     planting[#planting+1]={x=p.x,y=p.y}
+     if s.fg==MATURE then harvesting[#harvesting+1]={x=p.x,y=p.y}end
+    elseif ready(t)then harvesting[#harvesting+1]={x=p.x,y=p.y}end
+   end
+  end end
+  return planting,harvesting
  end
- for _,p in ipairs(visitQueue)do
-  if not p.done then
-   if count(BLOCK)>=200 then break end
-   if not plotPending(p)then p.done=true
-   else
+ local planting,harvesting=pendingLists()
+ if not REMOTE.work and #planting>0 and count(SEED)==0 and not seedStockEmpty then
+  fetchSeeds();farm()
+  if count(BLOCK)>0 and count(SEED)==0 then REMOTE:releaseWork();pnb();return false end
+  planting,harvesting=pendingLists()
+ end
+ local kind,candidates
+ if count(SEED)>0 and #planting>0 then kind,candidates="plant",planting
+ else kind,candidates="harvest",harvesting end
+ if not REMOTE.work and #candidates>0 then
+  local _,selected=parseFarm(CONFIG.farms[currentFarmIndex])
+  REMOTE:reserveWork(FARM,selected,kind,candidates,count(SEED),count(BLOCK))
+ end
+ local hadWork=REMOTE.work~=nil
+ if REMOTE.work then
+  local owned=REMOTE.work.tiles
+  for _,p in ipairs(owned)do
+   if not REMOTE.work then break end
+   if count(BLOCK)>=pnbLimit()or(count(SEED)==0 and count(BLOCK)>0)then break end
+   if REMOTE:authorizeTile(FARM,p.x,p.y,"move")then
     local left=math.floor(p.x/5)*5
     local anchor=math.floor((left+math.min(bot:getWorld().x-1,left+4))/2)
-    local serviced=plotService(p.x,p.y,anchor)
-    if serviced or not plotPending(p)then p.done=true end
-   end
-   if count(CUTTING)>=CONFIG.cutting_store_at then storeProfits()end
-  end
- end
- local floatingBlocks=false
- for _,o in pairs(bot:getWorld():getObjects())do if o.id==BLOCK then floatingBlocks=true;break end end
- if floatingBlocks then collectFarmItem(BLOCK)end
- if (count(BLOCK)>0 or pnbPending)and not pnb()then return false end
- -- A solid crop PNBs at home; collect farm drops before that trip, not there.
- for _,o in pairs(bot:getWorld():getObjects())do
-  if o.id==BLOCK then note("Harvested blocks still pending collection; revisit before leaving farm");return false end
- end
- if count(SEED)>0 then seedStockEmpty=false end
- -- Completed visits unload once in nextFarm; only pending work needs a return trip.
- if count(BLOCK)>0 then storeProfits();return false end
- for _,p in ipairs(visitQueue)do
-  if not p.done then
-   if plotPending(p)then
+    plotService(p.x,p.y,anchor,false)
+    farm()
     local t,s=tile(p.x,p.y),tile(p.x,p.y+1)
-    if not(seedStockEmpty and count(SEED)==0 and t.fg==0 and s.fg~=MATURE)then storeProfits();return false end
+    if t and support(s)and t.fg==SEED and not ready(t)then
+     REMOTE:completeTile(FARM,p.x,p.y)
+     for _,queued in ipairs(visitQueue)do if queued.x==p.x and queued.y==p.y then queued.done=true;break end end
+    end
    end
-   p.done=true
+   if not REMOTE.healthy then pause(500);return false end
+   if count(CUTTING)>=CONFIG.cutting_store_at then
+    REMOTE:releaseWork();storeProfits();return false
+   end
   end
+  REMOTE:releaseWork()
  end
- if seedStockEmpty and count(SEED)==0 then log("Skipping unplanted plots in "..FARM..": inventory and seed storage empty; recheck next rotation")end
- return true
+ planting,harvesting=pendingLists()
+ if count(BLOCK)>=pnbLimit()or(count(SEED)==0 and count(BLOCK)>0)or pnbPending then REMOTE:releaseWork();pnb();return false end
+ if #harvesting>0 or(#planting>0 and count(SEED)>0)then
+  -- Continue useful batches below threshold; PNB small holdings if all work was reserved by peers.
+  if not hadWork and count(BLOCK)>0 then REMOTE:releaseWork();pnb();return false end
+  REMOTE:setPhase("waiting_claim");pause(500);return false
+ end
+ collectFarmItem(BLOCK)
+ if count(BLOCK)>0 then REMOTE:releaseWork();pnb();return false end
+ for _,o in pairs(bot:getWorld():getObjects())do if o.id==BLOCK then note("Farm outputs still pending collection");pause(500);return false end end
+ if #planting>0 and not seedStockEmpty then return false end
+ -- Only growing trees or unplantable empty positions remain for this visit.
+ REMOTE:releaseWork();return true
 end
 
 local function nextFarm()
@@ -1089,7 +1087,7 @@ local function run()
  for _,key in ipairs({"auto_farm","auto_plant","auto_harvest","auto_transfer","rotation"})do
   pcall(function()if bot[key]then bot[key].enabled=false end end)
  end
- log("Starting rotation at farm "..currentFarmIndex.."/"..#CONFIG.farms.."; shared plots; home PNB for full collision or bot index >8; other crops farm PNB; worker "..position)
+ log("Starting rotation at farm "..currentFarmIndex.."/"..#CONFIG.farms.."; shared plots; home PNB for every block and every bot; worker "..position)
  while true do
   if farmPass()then nextFarm()end
   pause(100)

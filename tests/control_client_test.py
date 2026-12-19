@@ -29,7 +29,7 @@ HttpClient={new=function()
  function h:request()
   assert(self.methodSet and self.method==Method.post and self.url=='http://localhost:3200/api/worker')
   assert(self.headers.Authorization=='Bearer test-token')
-  local p=JSON.decode(self.content);assert(p.protocol=='bountiful-root-rotation/v1');requests[#requests+1]=p
+  local p=JSON.decode(self.content);assert(p.protocol=='bountiful-root-rotation/v2');requests[#requests+1]=p
   if server.fail then return{error=1,status=0,body=''}end
   local status,data=response(p.action,p)
   return{error=0,status=status,body=JSON.encode(data)}

@@ -12,14 +12,15 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
+ self.version='2026-12-20.4'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-20.3; native HTTP retry limits active')
+ log('Runner 2026-12-20.4; tile reservations v2; all blocks home PNB; native HTTP retry limits active')
  function self:advance(ms)self.elapsed=self.elapsed+math.max(1,ms)end
  function self:wait(ms)sleep(ms);self:advance(ms)end
  function self:request(action,extra)
   if self.inFlight then return nil,'HTTP request already pending',0 end
   if self.elapsed<self.retryAt then return nil,self.retryError or'HTTP retry backoff',0 end
-  local payload={protocol='bountiful-root-rotation/v1',action=action,bot_index=self.index,instance=self.instance,session=self.session,generation=self.generation}
+  local payload={protocol='bountiful-root-rotation/v2',action=action,bot_index=self.index,instance=self.instance,session=self.session,generation=self.generation}
   for k,v in pairs(extra or {})do payload[k]=v end
   self.inFlight=true
   local ok,r=pcall(function()
@@ -59,7 +60,7 @@ return function(options)
  end
  function self:snapshot()
   local r=self.provider and self.provider()or{}
-  r.phase=self.phase;r.applied_revision=self.appliedRevision
+  r.phase=self.phase;r.applied_revision=self.appliedRevision;r.runner_version=self.version
   if self.storageReport then r.storage=self.storageReport end
   local w=bot:getWorld();r.world=w and w.name or'EXIT';r.connection=bot.status;r.x=bot.x;r.y=bot.y;r.gems=bot.gem_count
   return r
@@ -101,7 +102,7 @@ return function(options)
   if not self.session then
    self:releaseRoot()
    while not self.session do
-    local r,err=self:request('register',{name=bot.name})
+    local r,err=self:request('register',{name=bot.name,runner_version=self.version})
     if r then self.session=r.session;self:accept(r);self.nextPoll=0;self.nextSyncAllowed=0;log('Registered bot '..self.index..'; dashboard mode='..self.mode)
     else if err~=self.lastError then log('Bot '..self.index..' ('..tostring(bot.name)..'): '..tostring(err)..'; retry in '..math.ceil(math.max(1000,self.retryAt-self.elapsed)/1000)..'s');self.lastError=err end;self:wait(math.max(1000,self.retryAt-self.elapsed))end
    end

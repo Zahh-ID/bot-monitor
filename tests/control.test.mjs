@@ -8,3 +8,6 @@ test('reject prototype keys and unknown overrides',()=>{assert.throws(()=>merge(
 test('allow no enabled farms so workers can idle during editing',()=>{const c=defaults();c.farms=[];assert.equal(validateConfig(c).farms.length,0)});
 
 test('per-bot overrides can add a supported intermediate seed destination',()=>{const c=defaults();c.bots[0].overrides={seed_storages:{8701:structuredClone(c.settings.pack_storage)}};validateConfig(c);assert.equal(effective(c,1).settings.seed_storages[8701].world,'444DA')});
+
+test('existing configurations gain reservation defaults without losing destinations',()=>{const old=defaults();delete old.settings.work;const checked=validateConfig(old);assert.equal(checked.settings.work.max_tiles,200);assert.equal(effective(old,1).settings.work.pnb_blocks,180);assert.equal(checked.settings.seed_storages[8677].world,'ZAHHBAMBOO')});
+test('per-bot reservation overrides are validated and merged',()=>{const c=defaults();c.bots[0].overrides={work:{max_tiles:160,pnb_blocks:175}};validateConfig(c);const e=effective(c,1);assert.equal(e.settings.work.max_tiles,160);assert.equal(e.settings.work.lease_ms,30000);c.bots[0].overrides.work.max_tiles=201;assert.throws(()=>validateConfig(c));c.bots[0].overrides.work={lease_ms:10000,renew_ms:8000};assert.throws(()=>validateConfig(c))});

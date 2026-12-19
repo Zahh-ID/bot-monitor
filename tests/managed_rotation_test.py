@@ -13,7 +13,7 @@ def load(extra=''):
      seed_storages={},pack_storage={world='PACK',door='COKZAHH',start_x=1,end_x=98,start_y=4,min_y=1},
      seed_store_at=180,seed_store_batch=100,seed_reserve=80,cutting_store_at=200,collect_range=10,
      purchases={enabled=false},roots={enabled=true,max_hits=4,hit_sync_ms=150}}
-    remote={allow=true,authorized=false,begin=0,remoteConfig={settings={roots={enabled=true}}}}
+    remote={tileReservations=true,healthy=true,allow=true,authorized=false,begin=0,remoteConfig={settings={roots={enabled=true}}}}
     function remote:initialConfig()return cfg end
     function remote:advance(ms)end
     function remote:checkpoint()if onCheckpoint then onCheckpoint()end end
@@ -23,6 +23,15 @@ def load(extra=''):
     function remote:beginRoot(world,x,y)assert(world=='FARM');self.begin=self.begin+1;self.authorized=self.allow;return self.allow end
     function remote:authorizeRoot()if onAuthorize then onAuthorize()end;return self.authorized end
     function remote:storage()end
+    function remote:authorizeTile()return true end
+    function remote:releaseWork()self.work=nil;self.authorized=false end
+    function remote:completeTile()end
+    function remote:visitAllowed()return true end
+    function remote:reserveWork(world,item,kind,tiles,seeds)
+     local w={tiles={},kind=kind};local n=kind=='plant'and math.min(seeds,200)or 200
+     for i=1,math.min(n,#tiles)do w.tiles[#w.tiles+1]=tiles[i]end
+     self.work=w;return w
+    end
     ROTATION_REMOTE=remote
     """)
     l.execute(extra)
@@ -218,7 +227,7 @@ class ManagedRotationTests(unittest.TestCase):
         bot.level=1;getInfo(8622).level=2;order={}
         assert(api.pass()and #order==0)
         bot.level=2
-        assert(api.pass()and #order>0,'level guard must not cache a skipped crop forever')
+        local done=false;for i=1,10 do if api.pass()then done=true;break end end;assert(done and #order>0,'level guard must not cache a skipped crop forever')
         """)
     def test_reconnect_already_at_known_home_resumes_without_home_spam(self):
         l=load("cfg.pnb={full_collision_home=true,home_above_index=0,require_ground=true}");l.execute("""

@@ -1,0 +1,151 @@
+"""Draft rotation action guards and scheduling; offline world and permits."""
+from pathlib import Path
+import unittest
+from lupa import LuaRuntime
+ROOT=Path(__file__).resolve().parents[1]
+DRAFT=ROOT/'lua'
+
+SETUP=r'''
+cfg={farms={'FARM|COKZAHH|8623'},farm_door='COKZAHH',start_index=1,
+ seed_storage={world='STORE',door='COKZAHH',start_x=1,end_x=98,start_y=4,min_y=1},seed_storages={},
+ pack_storage={world='PACK',door='COKZAHH',start_x=1,end_x=98,start_y=4,min_y=1},
+ seed_store_at=180,seed_store_batch=100,seed_reserve=80,cutting_store_at=200,collect_range=10,
+ purchases={enabled=false},roots={enabled=true,max_hits=4,hit_sync_ms=150},work={pnb_blocks=180}}
+remote={tileReservations=true,healthy=true,owned={},completed={},leases={},releases=0,mode='running',remoteConfig={settings={roots={enabled=true}}}}
+function remote:initialConfig()return cfg end
+function remote:advance(ms)end
+function remote:checkpoint()if onCheckpoint then onCheckpoint()end end
+function remote:applied()end
+function remote:setPhase(p)self.phase=p end
+function remote:visitAllowed()return true end
+function remote:releaseWork()self.owned={};self.work=nil;self.releases=self.releases+1 end
+function remote:releaseRoot()self:releaseWork()end
+function remote:storage()end
+function remote:reserveWork(world,item,kind,tiles,seeds,blocks)
+ if self.deny then self.phase='waiting_claim';return nil end
+ local n=kind=='plant'and math.min(seeds,200)or 200
+ local w={tiles={},kind=kind};self.owned={}
+ for i=1,math.min(n,#tiles)do local p=tiles[i];w.tiles[#w.tiles+1]=p;self.owned[p.x..','..p.y]=true end
+ self.leases[#self.leases+1]={kind=kind,seeds=seeds,tiles=w.tiles};self.work=w;return w
+end
+function remote:authorizeTile(world,x,y,action)
+ if onAuthorize then onAuthorize(action,x,y)end
+ return self.healthy and self.mode=='running'and current==farm and self.owned[x..','..y]or false
+end
+function remote:completeTile(world,x,y)self.owned[x..','..y]=nil;self.completed[#self.completed+1]={x=x,y=y}end
+function remote:rootReady(world,x,y)return self:authorizeTile(world,x,y-1,'root')end
+function remote:beginRoot(world,x,y)self.root={x=x,y=y-1};return self:authorizeTile(world,x,y-1,'root')end
+function remote:authorizeRoot()return self.root and self:authorizeTile('FARM',self.root.x,self.root.y,'root')end
+function remote:nextVisit(old,index)self:releaseWork();return cfg,index%#cfg.farms+1 end
+ROTATION_REMOTE=remote
+local oldHit,oldPlace,oldWarp=bot.hit,bot.place,bot.warp
+function bot:hit(x,y)
+ local t=current:getTile(x,y)
+ if current==farm and(t.fg==8623 or t.fg==8626)then assert(remote:authorizeTile('FARM',x,t.fg==8626 and y-1 or y,'hit'),'unreserved harvest/root punch')end
+ if t.fg==8622 then assert(not remote.work,'PNB began with unused tile reservations')end
+ return oldHit(self,x,y)
+end
+function bot:place(x,y,id)
+ if current==farm and id==8623 then assert(remote:authorizeTile('FARM',x,y,'plant'),'unreserved planting')end
+ if id==8622 then assert(not remote.work,'PNB began with unused tile reservations')end
+ return oldPlace(self,x,y,id)
+end
+function bot:warp(world,door)assert(not remote.work,'travel began while reservations remained');return oldWarp(self,world,door)end
+'''
+
+def load():
+    l=LuaRuntime(unpack_returned_tuples=True)
+    l.execute((ROOT/'tests/rotation_fixture.lua').read_text(encoding='utf-8'))
+    l.execute(SETUP)
+    l.globals().api=l.execute((DRAFT/'LATTICE_ROOT_ROTATION.lua').read_text(encoding='utf-8'))
+    l.execute('api.initialize();api.farm()')
+    return l
+
+class DraftRotationTests(unittest.TestCase):
+    def test_complete_tree_root_replant_flow_only_acts_on_owned_tiles(self):
+        l=load();l.execute("""
+        local done=false
+        for i=1,20 do if api.pass()then done=true;break end end
+        assert(done and #remote.completed==2 and inventory[8622]==0)
+        assert(farm:getTile(2,2).fg==8623 and farm:getTile(3,2).fg==8623)
+        assert(rootHits==4)
+        """)
+    def test_zero_seeds_empty_storage_still_harvests_and_replants_from_pnb(self):
+        l=load();l.execute("""
+        inventory={};local done=false
+        for i=1,25 do if api.pass()then done=true;break end end
+        assert(done and remote.leases[1].kind=='harvest'and remote.leases[1].seeds==0)
+        assert(farm:getTile(2,2).fg==8623 and farm:getTile(3,2).fg==8623)
+        """)
+    def test_200_starting_seeds_are_not_sent_back_mid_planting_batch(self):
+        l=load();l.execute("""
+        inventory={[8623]=200}
+        for _,t in pairs(farm.tiles)do if t.fg==8623 then t.fg=0 elseif t.fg==8624 or t.fg==8626 then t.fg=8772 end end
+        actions={};assert(api.pass())
+        assert(remote.leases[1].kind=='plant'and remote.leases[1].seeds==200)
+        for _,a in ipairs(actions)do assert(a[1]~='warp','reserved seed stock was needlessly returned to storage')end
+        """)
+    def test_block_threshold_interrupts_batch_and_releases_before_pnb(self):
+        l=load();l.execute("""
+        inventory={[8622]=179,[8623]=80};local first
+        local place=bot.place
+        function bot:place(x,y,id)
+         if id==8622 and not first then first=inventory[8622];assert(not remote.work)end
+         return place(self,x,y,id)
+        end
+        -- Simplify PNB rewards to keep this threshold test focused.
+        local hit=bot.hit
+        function bot:hit(x,y)
+         if current:getTile(x,y).fg==8622 then assert(not remote.work);current:getTile(x,y).fg=0;return end
+         return hit(self,x,y)
+        end
+        api.pass();api.pass()
+        assert(first and first>=180,'PNB must be driven by actual blocks, not trees or seeds')
+        """)
+    def test_peer_owned_work_is_not_touched(self):
+        l=load();l.execute("""
+        remote.deny=true;actions={};order={}
+        assert(not api.pass()and #actions==0 and #order==0 and remote.phase=='waiting_claim')
+        """)
+    def test_permission_loss_after_movement_prevents_harvest(self):
+        l=load();l.execute("""
+        farm:getTile(3,3).fg=0;order={}
+        function onAuthorize(action)if action=='harvest'then remote.owned={};remote.work=nil end end
+        assert(not api.pass()and #order==0)
+        """)
+    def test_replant_rereads_tile_after_permission_check(self):
+        l=load();l.execute("""
+        farm:getTile(2,2).ready=false;farm:getTile(3,3).fg=8772;order={}
+        function onAuthorize(action,x,y)
+         if action=='plant'then local t=farm:getTile(x,y);t.fg=8623;t.ready=false end
+        end
+        api.pass();assert(#order==0,'plant wrote over a tile changed at the permission checkpoint')
+        """)
+    def test_every_block_and_every_bot_uses_home_pnb(self):
+        for collision in (0,1,2):
+            for index in (1,8,9,14):
+                with self.subTest(collision=collision,index=index):
+                    l=load();l.execute("""
+                    local info=getInfo
+                    function getInfo(id)local v=info(id);if v and v.id==8622 then v.collision_type=COLLISION end;return v end
+                    """.replace('COLLISION',str(collision)))
+                    l.execute(f'bot.index={index};api.initialize()')
+                    l.execute("""
+                    inventory={[8622]=1,[8623]=10};actions={}
+                    local place=bot.place
+                    function bot:place(x,y,id)
+                     if id==8622 then assert(current==homeWorld,'PNB must never place blocks in the farm')end
+                     return place(self,x,y,id)
+                    end
+                    assert(api.pnb()and current==farm)
+                    local home=false;for _,a in ipairs(actions)do if a[1]=='say'and a[2]=='/home'then home=true end end
+                    assert(home)
+                    """)
+    def test_empty_farm_and_empty_seed_storage_advance_without_reservations(self):
+        l=load();l.execute("""
+        inventory={}
+        for _,t in pairs(farm.tiles)do if t.fg==8623 then t.fg=0 elseif t.fg==8624 or t.fg==8626 then t.fg=8772 end end
+        assert(api.pass()and #remote.leases==0 and #order==0)
+        """)
+
+if __name__=='__main__':unittest.main()

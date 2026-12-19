@@ -27,11 +27,11 @@ The local `.env.local` contains the existing admin credential and a generated bo
 - **Farm rotation:** add/remove/enable visits; drag to reorder or use arrows; world, door, block/seed ID. Repeated worlds are allowed as separate ordered visits.
 - **Bots:** enable/disable, select farm visits, per-bot settings overrides, start/pause/resume/stop work. Empty assignment means all enabled visits in global order. Indices match actual Lucifer bot indices.
 - **Storage:** exact seed-ID destinations per crop, separate cutting/Grow Spray storage, and drop-grid coordinates. Observed stock is reported once after completed storage visits.
-- **Settings:** seed reserves/deposit thresholds, collection, PNB routing/positions, purchases, root leases and acknowledgement waits, command polling/heartbeat. Full JSON and per-bot overrides are available; the server validates settings before publication.
-- **Root claims:** held/settling batches and owners.
+- **Settings:** seed reserves/deposit thresholds, collection, tile reservation sizes, PNB block thresholds, purchases, leases and root acknowledgement waits, command polling/heartbeat. Full JSON and per-bot overrides are available; the server validates settings before publication.
+- **Tile reservations:** held/settling harvest and planting positions, counts and owners.
 - **Activity:** requested/acknowledged/completed controls and workspace events.
 
-Five PNB targets are retained. Non-full-collision crops use farm PNB unless the actual bot index exceeds the configured cutoff (default 8). Other crops/bots use home. Farm stand is X1, Y2 + worker offset × 6 by default; targets are X0 at Y−2..Y+2. If the entire footprint must remain above Y44, choose a cutoff/spacing that fits (default bot 8 stand Y44 reaches Y46). Live tile checks preserve farm soil instead of clearing an obstructed footprint.
+Every block/collision type and every bot uses **home PNB**, with five horizontal targets above a grounded standing position. The home white door is allowed as a standing/walking tile when the five targets are safe; the door itself is never punched or replaced. Legacy farm-PNB/collision/index fields remain compatible in stored settings but are no longer used for routing.
 
 The nine supported crops are the four starting Blast crops plus Monkshood, Climbing Hydrangea Lattice, Bamboo Platform, Corpse Flower and Flowering Garland. Intermediate crops require an explicit seed destination. Same-crop transitions retain inventory; changing crops stores outgoing seeds and cuttings before replacing IDs. Grow Spray buys only during normal storage visits, starts at 2,000 gems and continues below 200, unloading full stacks only in pack storage.
 
@@ -44,31 +44,35 @@ The nine supported crops are the four starting Blast crops plus Monkshood, Climb
 
 The runner uses **Lucifer native `HttpClient.new()`** with URL, method, headers and JSON content. It does not call any proxy methods or change bot SOCKS. There is no PowerShell, shell curl, sidecar or `os` dependency. Native collection/action intervals remain in use. The downloaded script controls only `getBot()`; `getBots()` is used only as an index-lookup fallback.
 
-Pause/stop stop work at an action boundary while keeping native reconnect enabled; they do not disconnect the bot. A root claim is released before pausing. Removed/reordered farms apply after finishing the current visit and inventory cleanup. Empty enabled farm lists wait without travelling. Per-bot disabled/removed workers stop work rather than accepting new root claims. A stopped prior Lua instance must stop heartbeating; a different instance cannot replace a live session (90-second stale grace).
+Pause/stop stop work at an action boundary while keeping native reconnect enabled; they do not disconnect the bot. Unused tile reservations are released before pausing. Removed/reordered farms apply after finishing the current visit and inventory cleanup. Empty enabled farm lists wait without travelling. Per-bot disabled/removed workers stop work rather than accepting new tile reservations. A stopped prior Lua instance must stop heartbeating; a different instance cannot replace a live session (90-second stale grace).
 
-## API and root ownership
+## API and tile ownership
 
 - `GET /api/control`: authenticated dashboard state.
 - `POST /api/control`: `{action:"save_config",revision,config}` or `{action:"command",command:"start|pause|resume|stop",targets:"all"|[indices]}`.
 - `GET /api/control/runner`: authenticated private Lua download.
-- `POST /api/worker`: bot credential, protocol `bountiful-root-rotation/v1`, operation `register|sync|claim|renew|release`.
+- `POST /api/worker`: bot credential, protocol `bountiful-root-rotation/v2`, operation `register|sync|reserve_work|renew_work|release_work`.
 - Old `/api/ingest` and `/api/stats` return 410; legacy scripts cannot add reports to the new monitor.
 
-MongoDB holds one unique claim document per generation/world/root-row/five-column batch. Conditional single-document updates grant exactly one owner; no process-local lock table is used. Renew/release require the current session and claim token. Expired owners cannot renew; expired leases and released claims settle before reassignment. TTL is garbage collection only, never the ownership test. Partial or losing claims cause the Lua worker to skip root punches, with retry backoff.
+A planting batch reserves `min(carried seeds, eligible positions, max_tiles)` positions, with a default maximum of 200. Harvest batches reserve up to 200 ready-tree/mature-root positions independently of carried seed count. A tree position and its root below share one exclusive permit across harvest, root punches and replanting. Each bot has at most one live batch in a farm. Initial seed stock reserved for planting is not sent back as profit mid-batch.
 
-Lua checks ownership before root hits and **rereads the tile after the HTTP/command checkpoint**, including after pause/resume. It waits for native/ping-aware root updates and never intentionally hits soil. Claims are released before storage/home travel or changing visits. Root work fails closed when the API cannot verify ownership; other work can continue with the last applied configuration.
+MongoDB stores one revisioned ledger per generation/world. Conditional single-document updates atomically allocate disjoint positions. Renewal and release require the current session and token. Completed replants revoke local permission immediately; completion acknowledgements are batched in groups of 20 or with renewal, avoiding HTTP per tile. Released/expired positions settle before reassignment, and expired owners cannot renew. Default lease/renew/settling is 30/8/3 seconds.
 
-Home PNB retains unfinished work across reconnects and blocked stands; it returns to the farm only after the PNB job completes. The home main door may be used as a standing/walking tile when solid ground and all five target cells are safe; it is never a punch/place target. Blocked homes rescan once per second without farm/home bouncing, and crop outputs anywhere in the home are collected before leaving. Runner startup prints its version (`2026-12-20.3`) and that native HTTP retry limits are active.
+After each harvest the bot checks **actual carried blocks**, using 180 as the default PNB trigger. Empty seed inventory plus carried blocks can trigger PNB earlier. The unfinished reservation is released before PNB, seed pickup, storage, farm changes, pause/stop or disconnect. Bots work on other positions while peers hold reservations; waiting workers can PNB their carried blocks. If both inventory and seed storage are empty, existing ready trees are still harvested, their blocks PNB'd and generated seeds replanted. Empty farms without usable seeds or recoverable work are revisited next rotation.
+
+Farm actions require a live permit and recheck world/position, access, level, inventory and tiles after HTTP checkpoints. Roots keep the four-hit maximum and ping-aware acknowledgement waits. API failure suspends reserved farm actions; permitted inventory PNB and native reconnect can continue. Configuration and existing farm/storage records are preserved; old saved configs receive reservation defaults in responses without a destructive reset.
+
+Home PNB retains unfinished work across reconnects and blocked stands; it returns to the farm only after the PNB job completes. The home main door may be used as a standing/walking tile when solid ground and all five target cells are safe; it is never a punch/place target. Blocked homes rescan once per second without farm/home bouncing, and crop outputs anywhere in the home are collected before leaving. Runner startup prints its version (`2026-12-20.4`) and that native HTTP retry limits are active.
 
 Farm pickups collect immediately within range 10, use current object IDs rather than stale snapshots before moving, and stop movement attempts when inventory cannot collect the target. Plot access and readiness are rechecked before path dispatch.
 
-HTTP retries are limited per bot. Forced configuration/storage syncs respect the configured command-poll interval (minimum 3 seconds); pending storage reports are queued by world. New root-batch claims are limited to one per second, while valid owned-batch permits are reused. Transport/service failures apply a shared 5/10/20/40/60-second backoff across all operations. Registration conflicts honor the server's remaining session grace (up to 90 seconds). A lost claim reply retries the same idempotency key before requesting another batch. These limits do not add sleeps between normal harvest/place/punch actions.
+HTTP retries are limited per bot. Forced configuration/storage syncs respect the configured command-poll interval (minimum 3 seconds); pending storage reports are queued by world. New reservation requests are limited to one per second, while valid tile permits are reused. Transport/service failures apply a shared 5/10/20/40/60-second backoff across all operations. Registration conflicts honor the server's remaining session grace (up to 90 seconds). A lost reservation reply retries the same idempotency key before requesting another batch. These limits do not add sleeps between normal harvest/place/punch actions.
 
 **Limit:** the Growtopia server does not validate this API's claim tokens. The coordinator cannot retract in-flight punches or prevent unmanaged scripts from punching. Settling, fresh tile checks and native acknowledgement waits reduce those risks; this has not yet been verified inside live Lucifer. Do not run old racing scripts alongside managed workers.
 
 ## Data isolation and authorized reset
 
-New collections: `root_rotation_config`, `root_rotation_bots`, `root_rotation_claims`, `root_rotation_commands`, `root_rotation_events`, `root_rotation_storage`. Existing vend-index collections are never read or modified by this control plane.
+New collections: `root_rotation_config`, `root_rotation_bots`, `root_rotation_claims`, `root_rotation_commands`, `root_rotation_events`, `root_rotation_storage`, `root_rotation_tile_ledgers`. Existing vend-index collections are never read or modified by this control plane.
 
 The requested old-data reset removed 16 `farm_monitor_bots` records and 23 `farm_monitor_observations` records; old history was empty. New dashboard edits remain preserved. The reset script uses an exact collection allowlist, never `dropDatabase()` or a wildcard:
 
@@ -77,7 +81,7 @@ $env:RESET_MONITOR_DATA='YES'
 npm run reset:monitor
 ```
 
-Default clears only the three old monitor collections. Explicit `--all` also clears the six new control collections; stop workers/restart the app when performing a complete reset. A new generation invalidates prior sessions/claims. Do not run a full reset while workers are actively punching.
+Default clears only the three old monitor collections. Explicit `--all` also clears the seven control collections; stop workers/restart the app when performing a complete reset. A new generation invalidates prior sessions/claims. Do not run a full reset while workers are actively punching.
 
 ## Verification
 
@@ -93,9 +97,18 @@ npm run test:control
 ```sh
 python tests/control_client_test.py
 python tests/managed_rotation_test.py
+python tests/reservation_client_test.py
+python tests/reservation_rotation_test.py
+python tests/reservation_integration_test.py
 npm run build
 ```
 
 Real Mongo tests use unique temporary collections and remove only those test collections. They cover 14-way claim races, independent batches, retries, stale/foreign tokens, expiry/settling, pause, session replacement, concurrent dashboard commands, optimistic config updates and generation resets. Lua tests cover native transport without proxy changes, typed seed mappings, commands, leases, reordered/removed farms and actual rotation root-punch guards. No live game actions are executed by tests.
 
 Canonical source: `../../automation/harvestpnb/LATTICE_ROOT_ROTATION.lua`. `npm run sync:lua` copies it into the private runner bundle. The previously modified `lua/HARVEST_PNB.lua` is preserved as an unused legacy file; it is not shown, downloaded, or managed by this app.
+
+For the real Mongo tile-reservation test, set `RUN_RESERVATION_MONGO_TESTS=1` and run `node --test tests/tile-reservations.test.mjs`. It uses a unique temporary collection prefix and cleans it up, including a 14-worker/2,800-position contention test.
+
+### Upgrade to v2
+
+Wait for the pushed deployment to become ready, stop the previous worker scripts, and replace each with a newly downloaded `ROOT_ROTATION_MANAGED.lua`. Startup identifies `Runner 2026-12-20.4`. The worker endpoint rejects v1; no mixing of old root-only scripts and v2 tile workers is supported. Reexecution creates a new runtime session: the old session record may retain its existing 90-second grace, and registration retries automatically without changing the bot's native connection. No database wipe or token change is required.
