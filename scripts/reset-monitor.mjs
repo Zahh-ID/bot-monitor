@@ -1,0 +1,5 @@
+import{existsSync}from'node:fs';import{MongoClient}from'mongodb';import{LEGACY_COLLECTIONS,COLLECTIONS}from'../lib/db.mjs';
+if(existsSync('.env.local'))process.loadEnvFile('.env.local');
+if(process.env.RESET_MONITOR_DATA!=='YES')throw Error('Set RESET_MONITOR_DATA=YES to authorize clearing monitor records');
+const all=process.argv.includes('--all');const names=all?[...LEGACY_COLLECTIONS,...COLLECTIONS]:LEGACY_COLLECTIONS;
+const client=new MongoClient(process.env.MONGODB_URI,{serverSelectionTimeoutMS:8000});try{await client.connect();const db=client.db(process.env.MONGODB_DB||'vendindex');const rows=[];for(const n of names){if(![...LEGACY_COLLECTIONS,...COLLECTIONS].includes(n))throw Error('Unapproved collection');const r=await db.collection(n).deleteMany({});rows.push({collection:n,deleted:r.deletedCount});}console.log(JSON.stringify({database:db.databaseName,cleared:rows,vend_data:'untouched',new_control_config:all?'cleared; restart server to initialize':'preserved'}));}finally{await client.close();}

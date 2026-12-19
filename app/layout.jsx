@@ -1,1 +1,1 @@
-import './globals.css';export const metadata={title:'Farm Monitor',description:'Live farm, bot and storage statistics'};export default function Layout({children}){return <html lang="en"><body>{children}</body></html>;}
+import './globals.css';export const metadata={title:'Root Control · Bountiful Rotation',description:'Independent Lucifer workers, farm configuration and atomic root coordination'};export default function Layout({children}){return <html lang="en"><body>{children}</body></html>;}

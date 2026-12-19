@@ -1,6 +1,6 @@
 {
-  "name": "farm-monitor",
-  "version": "0.1.0",
+  "name": "root-rotation-monitor",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,7 +10,10 @@
     "dev": "next dev --hostname 0.0.0.0 --port 3200",
     "build": "next build",
     "start": "next start --hostname 0.0.0.0 --port 3200",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:control": "node --test tests/control*.test.mjs",
+    "reset:monitor": "node scripts/reset-monitor.mjs",
+    "sync:lua": "node scripts/sync-rotation.mjs"
   },
   "dependencies": {
     "next": "16.4.6",

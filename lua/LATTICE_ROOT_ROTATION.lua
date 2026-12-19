@@ -1,0 +1,940 @@
+-- Lucifer Bountiful Blast crop/root rotation; item selected by each farm entry.
+-- Configure new farms, seed storage and pack/root-cutting storage before running.
+local CONFIG={
+ farms={
+ 
+  "TKBLP|COKZAHH|8694",
+  "XWSJE|COKZAHH|8646",
+  "HQDZO|COKZAHH|8670",
+  "ETLXI|COKZAHH|8622",
+  "ZDJWU|COKZAHH|8622",
+  "OVWUL|COKZAHH|8694",
+  "LMOJN|COKZAHH|8676", -- Bountiful Bamboo Platform
+  "BLGYB|COKZAHH|8700",
+ }, -- WORLD|DOOR|BLOCK_OR_SEED_ID
+ farm_door="COKZAHH",start_index=1,
+ seed_storage={world="444DE",door="cokzahh",start_x=1,end_x=98,start_y=21,min_y=1},
+ seed_storages={ -- keyed by crop seed ID; pickup and profit drops use the same world
+  [8623]={world="444DE",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
+  [8695]={world="ZAHHSOIL",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
+  [8671]={world="ZAHHBAMBOO",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
+  [8677]={world="ZAHHBAMBOO",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
+  [8647]={world="ZAHHJUNGLE",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
+  -- Add intermediate seed destinations here later, keyed by seed ID or exact crop name.
+  [8700]={world="ZAHHMONKS",door="COKZAHH",start_x=1,end_x=98,start_y=21,min_y=1},
+ },
+ pack_storage={world="444DA",door="cokzahh",start_x=1,end_x=98,start_y=23,min_y=1},
+ seed_store_at=180,seed_store_batch=100,seed_reserve=80,
+ cutting_store_at=100,collect_range=10,
+}
+local REMOTE=ROTATION_REMOTE or rawget(_G,"ROTATION_REMOTE")
+if REMOTE then CONFIG=REMOTE:initialConfig()end
+local bot=getBot()
+local BLOCK,SEED,ROOT,MATURE,CUTTING
+local SOIL=8772
+local GROW_SPRAY=228
+local sprayPurchase
+local lastSprayBuy
+local sprayBuying=false
+local supported={
+ ["Bountiful Flowering Lattice"]=true,
+ ["Bountiful Bamboo Background"]=true,
+ ["Bountiful White Doll's Eyes"]=true,
+ ["Bountiful Jungle Temple"]=true,
+ ["Bountiful Monkshood"]="intermediate",
+ ["Bountiful Climbing Hydrangea Lattice"]="intermediate",
+ ["Bountiful Bamboo Platform"]="intermediate",
+ ["Bountiful Corpse Flower"]="intermediate",
+ ["Bountiful Flowering Garland"]="intermediate",
+}
+local FARM,FARM_DOOR,position,stand,currentFarmIndex,botIndex
+local visitQueue,visitFilling
+local elapsed=0
+local expected,synced,warpAt=nil,nil,-10000
+local treePairs={}
+local seedStorage=CONFIG.seed_storage
+local activeStorage=seedStorage
+local cursor={x=1,y=21}
+local storageCursors={}
+local pendingDrop
+local intervals={move=0,collect=1,hit=2,place=3,harvest=4,plant=5,warp=6,drop=7}
+local function log(s)bot:getLog():append("[LatticeRotation] "..s);if REMOTE then REMOTE.message=s end end
+local lastNote
+local function note(s)if s~=lastNote then lastNote=s;log(s)end end
+-- Native action/movement delays are milliseconds. Event waits use the same
+-- whole-second API calls as BUILD_SOIL_FARM; fractional listenEvents calls
+-- must not be mistaken for elapsed time or a dispatched server response.
+local function pause(ms)sleep(math.max(ms,1));elapsed=elapsed+math.max(ms,1);if REMOTE then REMOTE:advance(math.max(ms,1))end end
+local function native(kind)
+ local value=bot:getInterval(intervals[kind])
+ assert(type(value)=="number"and value>=0,"Native interval unavailable: "..kind)
+ return math.max(1,value*1000)
+end
+local function delay(kind)pause(native(kind))end
+local function online()return bot.status==BotStatus.online end
+local function name()
+ local w=bot:getWorld();return w and tostring(w.name):upper()or ""
+end
+local function count(id)return bot:getInventory():getItemCount(id)end
+if REMOTE then REMOTE.provider=function()
+ local function n(id)if not id then return nil end;local ok,v=pcall(count,id);if ok then return v end end
+ return{farm=FARM,seeds=n(SEED),blocks=n(BLOCK),cuttings=n(CUTTING),spray=n(GROW_SPRAY),message=REMOTE.message}
+end end
+local function present(n)return online()and name()==n end
+local function tile(x,y)
+ local w=bot:getWorld()
+ if not w or not w.x or not w.y or x<0 or y<0 or x>=w.x or y>=w.y then return end
+ return w:getTile(x,y)
+end
+local function access(x,y)
+ local value=bot:getWorld():hasAccess(x,y)
+ return value==true or value==1 or value==2
+end
+local function waitOnline()
+ local reconnected=false
+ while not online()do
+  if REMOTE then REMOTE:setPhase("connecting");REMOTE:checkpoint()end
+  reconnected=true;bot.auto_collect=false;synced=nil
+  note("Waiting for native reconnect");pause(100)
+ end
+ if reconnected then warpAt=elapsed end -- let native login/world initialization settle before another warp
+end
+local function loaded(n)
+ if not present(n)then return false end
+ local w=bot:getWorld()
+ if not w.x or not w.y or w.x<=0 or w.y<=0 or not tile(bot.x,bot.y)then return false end
+ local total=0;for _ in pairs(w:getTiles())do total=total+1 end
+ return total==w.x*w.y
+end
+local function enter(n,door)
+ if REMOTE and name()~=n:upper()then REMOTE:releaseRoot()end
+ n=n:upper();door=door or "";expected={world=n,door=door}
+ local function ready()
+  if not loaded(n)then return false end
+  local t=tile(bot.x,bot.y)
+  return t and(door==""or t.fg~=6)
+ end
+ if synced==n and present(n)then
+  local t=tile(bot.x,bot.y)
+  if t and(door==""or t.fg~=6)then return end
+ end
+ synced=nil;bot.auto_collect=false
+ while true do
+  waitOnline()
+  if ready()then
+   pause(2000)
+   if ready()then synced=n;log("World ready: "..n);return end
+  end
+  if online()and elapsed-warpAt>=math.max(10000,native("warp"))then
+   bot:warp(n,door);warpAt=elapsed
+  end
+  pause(100)
+ end
+end
+local function guard()
+ if REMOTE then REMOTE:checkpoint()end
+ waitOnline()
+ if expected then enter(expected.world,expected.door)end
+end
+local function info(id)
+ local ok,value=pcall(getInfo,id)
+ if ok then return value end
+end
+local function open(t)
+ if not t then return false end
+ if t.fg==0 or t.fg==6 or treePairs[t.fg]then return true end
+ local item=info(t.fg)
+ return item and item.collision_type==0
+end
+local function walk(x,y)
+ guard()
+ if bot.x==x and bot.y==y then return true end
+ if not open(tile(x,y))then return false end
+ local path=bot:getPath(x,y)
+ if not path or #path==0 then return false end
+ guard()
+ if not open(tile(x,y))then return false end
+ bot:findPath(x,y)
+ local previous,stalled=bot.x..":"..bot.y,0
+ while true do
+  local wasWorld=name();guard()
+  if name()~=wasWorld then return false end
+  if bot.x==x and bot.y==y then return true end
+  pause(100)
+  local position=bot.x..":"..bot.y
+  if position==previous then stalled=stalled+1 else previous,stalled=position,0 end
+  if stalled>=math.max(10,math.ceil(native("move")/100)*6)then return false end
+ end
+end
+local function approach(x,y)
+ guard()
+ if math.max(math.abs(bot.x-x),math.abs(bot.y-y))<=2 then return true end
+ local spots={{x=x,y=y}}
+ for dy=-2,2 do for dx=-2,2 do
+  if dx~=0 or dy~=0 then spots[#spots+1]={x=x+dx,y=y+dy}end
+ end end
+ for _,p in ipairs(spots)do
+  if open(tile(p.x,p.y))and walk(p.x,p.y)then return true end
+ end
+ return false
+end
+local function objectTile(o)
+ local x=o.x/32
+ return x%1>0.5 and math.ceil(x)or math.floor(x),math.floor(o.y/32)
+end
+local function occupancy()
+ assert(present(activeStorage.world:upper())and loaded(activeStorage.world:upper()),"Storage scan requires loaded storage world")
+ local cells={}
+ for _,o in pairs(bot:getWorld():getObjects())do
+  local x,y=objectTile(o);local k=x..":"..y
+  local cell=cells[k]or{total=0,stacks=0};cells[k]=cell
+  cell.total=cell.total+(o.count or 1);cell.stacks=cell.stacks+1
+ end
+ return cells
+end
+local function capacity(x,y,cells)
+ if not present(activeStorage.world:upper())or synced~=activeStorage.world:upper()then return nil,"world not synchronized" end
+ local t,s=tile(x,y),tile(x-1,y)
+ if not t or not s then return nil,"missing tile" end
+ -- Dropping/moving is not building: native getPath determines movement.
+ -- Keep live world, foreground, capacity and exact-position checks.
+ if t.fg~=0 then return 0,"occupied target" end
+ if s.fg~=0 then return 0,"occupied stand" end
+ local occ=(cells or occupancy())[x..":"..y]or{total=0,stacks=0}
+ if occ.stacks>=20 or occ.total>=4000 then return 0,"full tile" end
+ return 4000-occ.total,"available"
+end
+local function advance()
+ cursor.x=cursor.x+1
+ local w=bot:getWorld()
+ if cursor.x>math.min(activeStorage.end_x,w.x-1)then cursor.x=activeStorage.start_x;cursor.y=cursor.y-1 end
+end
+local function resetCursor()cursor.x=activeStorage.start_x;cursor.y=activeStorage.start_y end
+local function sendDrop(id,x,y,keep)
+ keep=keep or 0
+ guard();bot.auto_collect=false
+ if not present(activeStorage.world:upper())or bot.x~=x-1 or bot.y~=y then return false end
+ local room=capacity(x,y)
+ if not room or room<=0 or count(id)<=keep then return false end
+ bot:setDirection(false)
+ -- Recheck after facing. No facing sleep, no drop at the entry or an old position.
+ if not present(activeStorage.world:upper())or bot.x~=x-1 or bot.y~=y then return false end
+ room=capacity(x,y)
+ if not room or room<=0 then return false end
+ local before=count(id);local amount=math.min(before-keep,room)
+ if amount<=0 then return false end
+ pendingDrop={id=id,x=x,y=y,before=before,keep=keep,sent=elapsed}
+ log("Drop request: item="..id.." amount="..amount.." world="..name().." target="..x..","..y.." bot="..bot.x..","..bot.y)
+ bot:drop(id,amount)
+ return true
+end
+local function dropItem(id,keep)
+ assert((id==SEED and activeStorage==seedStorage)
+  or((id==CUTTING or id==GROW_SPRAY)and activeStorage==CONFIG.pack_storage),"Unauthorized stored item")
+ keep=keep or 0
+ while count(id)>keep or pendingDrop do
+  enter(activeStorage.world,activeStorage.door);bot.auto_collect=false
+  if pendingDrop then
+   local p=pendingDrop
+   if count(p.id)<p.before then
+    log("Drop confirmed: item="..p.id.." carried="..count(p.id))
+    pendingDrop=nil
+   else
+    local room=capacity(p.x,p.y)
+    if room and room<=0 then pendingDrop=nil;advance()
+    elseif elapsed-p.sent>=math.max(500,native("drop"))then
+     if walk(p.x-1,p.y)then
+      if count(p.id)<p.before then pendingDrop=nil
+      else sendDrop(p.id,p.x,p.y,p.keep)end
+     elseif count(p.id)>=p.before then
+      pendingDrop=nil;advance()
+     end
+    end
+    if pendingDrop then pause(100)end
+   end
+  elseif count(id)>keep then
+   local cells=occupancy();local found=false
+   local rejected={};local firstReason
+   local function reject(reason,x,y)
+    rejected[reason]=(rejected[reason]or 0)+1
+    if not firstReason then firstReason=reason.." at "..x..","..y end
+   end
+   while cursor.y>=activeStorage.min_y do
+    local x,y=cursor.x,cursor.y
+    local room,reason=capacity(x,y,cells)
+    if room and room>0 then
+     if walk(x-1,y)then
+      if sendDrop(id,x,y,keep)then found=true;break end
+      reject("position/tile changed",x,y)
+     else reject("no path",x,y)end
+    else reject(reason or "unavailable",x,y)end
+    advance()
+   end
+   if not found then
+    local reasons={};for reason,n in pairs(rejected)do reasons[#reasons+1]=reason.."="..n end;table.sort(reasons)
+    note("Storage drop blocked: item="..id.." carried="..count(id).." world="..name().." | "..table.concat(reasons,", ").." | "..tostring(firstReason))
+    resetCursor();pause(1000)
+   end
+  end
+ end
+end
+local function support(t)return t and(t.fg==SOIL or t.fg==ROOT or t.fg==MATURE)end
+local function ready(t)
+ if not t or t.fg~=SEED then return false end
+ local ok,v=pcall(function()return t.ready end)
+ if ok and type(v)=="boolean"then return v end
+ return t:canHarvest()==true
+end
+local function purchaseSettings()
+ return CONFIG.purchases or{enabled=true,key="grow_spray",price=200,start_gems=2000,stop_gems=200,interval_ms=1000,receipt_timeout_ms=10000}
+end
+local function updateSprayPurchase()
+ if not sprayPurchase then return end
+ local gems=bot.gem_count
+ if type(gems)=="number"and gems<=sprayPurchase.gems-purchaseSettings().price then sprayPurchase.gemsConfirmed=true end
+ if count(GROW_SPRAY)>sprayPurchase.items then sprayPurchase.itemsConfirmed=true end
+ if sprayPurchase.gemsConfirmed and sprayPurchase.itemsConfirmed then sprayPurchase=nil end
+end
+local function buyGrowSpray()
+ updateSprayPurchase()
+ local purchase=purchaseSettings()
+ if not purchase.enabled then return end
+ local function inStorage()
+  return synced==name()and(present(seedStorage.world:upper())or present(CONFIG.pack_storage.world:upper()))
+ end
+ if not inStorage()then return end
+ local bought=0
+ while inStorage()do
+  guard();bot.auto_collect=false
+  if not inStorage()then return end
+  if REMOTE and not REMOTE.remoteConfig.settings.purchases.enabled then return end
+  local wasPending=sprayPurchase~=nil
+  updateSprayPurchase()
+  if wasPending and not sprayPurchase then bought=bought+1 end
+  if sprayPurchase then
+   if elapsed-sprayPurchase.sent>=purchase.receipt_timeout_ms then
+    local state="no gem/item update"
+    if sprayPurchase.gemsConfirmed then state="gems deducted; item "..GROW_SPRAY.." not received"
+    elseif sprayPurchase.itemsConfirmed then state="item received; gem deduction not confirmed"end
+    log("Grow Spray purchase pending: "..state.."; stop buying this visit")
+    -- A rejected/unanswered request must not silently block all future visits.
+    -- Partial receipts remain pending to avoid buying twice after spending gems.
+    if not sprayPurchase.gemsConfirmed and not sprayPurchase.itemsConfirmed then sprayPurchase=nil end
+    return
+   end
+   pause(100) -- observe this single request; do not resend while waiting
+  else
+   local gems=bot.gem_count
+   if type(gems)~="number"then log("Grow Spray skipped: gem_count unavailable");return end
+   if not sprayBuying then
+    if gems<purchase.start_gems then return end
+    sprayBuying=true
+   end
+   if gems<purchase.stop_gems then
+    sprayBuying=false
+    if bought>0 then log("Grow Spray buying finished: "..bought.." confirmed; gems="..gems)end
+    return
+   end
+   if count(GROW_SPRAY)>=200 and activeStorage==CONFIG.pack_storage
+    and present(CONFIG.pack_storage.world:upper())then
+    updateSprayPurchase()
+    log("Grow Spray stack full: store 200 and continue buying")
+    dropItem(GROW_SPRAY,0)
+   end
+   if count(GROW_SPRAY)>=200 or not bot:getInventory():canCollect(GROW_SPRAY)then
+    log("Grow Spray skipped: item "..GROW_SPRAY.." full/no backpack room; gems="..gems);return
+   end
+   -- One request per second at most; receipt checks never add delays to farm/PNB.
+   if lastSprayBuy and elapsed-lastSprayBuy<purchase.interval_ms then pause(purchase.interval_ms-(elapsed-lastSprayBuy))end
+   guard()
+   if not inStorage()then return end
+   gems=bot.gem_count
+   if type(gems)~="number"or gems<purchase.stop_gems or not bot:getInventory():canCollect(GROW_SPRAY)then return end
+   sprayPurchase={gems=gems,items=count(GROW_SPRAY),sent=elapsed}
+   lastSprayBuy=elapsed
+   if REMOTE then REMOTE:setPhase("buying")end
+   bot:buy(purchase.key)
+   log("Grow Spray requested in "..name()..": gems="..gems.."; price=200; item="..GROW_SPRAY)
+   -- The update function clears only after both receipt fields are observed.
+   updateSprayPurchase()
+   if not sprayPurchase then bought=bought+1 end
+  end
+ end
+end
+
+local function farm()
+ enter(FARM,FARM_DOOR)
+ bot.collect_range=CONFIG.collect_range;bot.collect_all=true;bot.ignore_gems=CONFIG.ignore_gems==true;bot.auto_collect=true
+end
+local function toStore(destination,id,keep)
+ if REMOTE then REMOTE:releaseRoot();REMOTE:setPhase("storing")end
+ activeStorage=destination
+ cursor=storageCursors[destination]
+ if not cursor then cursor={x=destination.start_x,y=destination.start_y};storageCursors[destination]=cursor end
+ bot.auto_collect=false
+ enter(destination.world,destination.door)
+ if destination~=CONFIG.pack_storage then buyGrowSpray()end
+ log("Store item="..id.." carried="..count(id).." keep="..keep.." destination="..destination.world)
+ dropItem(id,keep)
+ if destination==CONFIG.pack_storage then
+  -- Free the existing stack/backpack slot before buying on this normal visit.
+  if count(GROW_SPRAY)>0 then
+   updateSprayPurchase()
+   log("Grow Spray to pack storage: "..count(GROW_SPRAY))
+   dropItem(GROW_SPRAY,0)
+  end
+  buyGrowSpray()
+  if count(GROW_SPRAY)>0 then
+   updateSprayPurchase()
+   log("Purchased Grow Spray to pack storage: "..count(GROW_SPRAY))
+   dropItem(GROW_SPRAY,0)
+  end
+ end
+ if REMOTE then REMOTE:setPhase("storing");REMOTE:storage(destination.world)end
+end
+local function storeProfits(returnToWork)
+ local seedTrip=count(SEED)>=CONFIG.seed_store_at
+ if seedTrip then
+  local keep=math.max(CONFIG.seed_reserve,count(SEED)-CONFIG.seed_store_batch)
+  log("Seed profit: store "..(count(SEED)-keep).."; retain "..keep)
+  toStore(seedStorage,SEED,keep)
+ end
+ if count(CUTTING)>=CONFIG.cutting_store_at or(seedTrip and count(CUTTING)>0)then
+  log("Root cuttings to pack storage: "..count(CUTTING))
+  toStore(CONFIG.pack_storage,CUTTING,0)
+ end
+ if returnToWork then returnToWork()else farm()end
+end
+local function fetchSeeds()
+ if count(SEED)>0 then return end
+ if REMOTE then REMOTE:releaseRoot();REMOTE:setPhase("taking_seed")end
+ bot.auto_collect=false
+ enter(seedStorage.world,seedStorage.door)
+ buyGrowSpray()
+ while count(SEED)==0 do
+  guard();bot.auto_collect=false
+  local stacks={}
+  for _,o in pairs(bot:getWorld():getObjects())do if o.id==SEED then stacks[#stacks+1]=o end end
+  if #stacks==0 then note("Waiting for seed "..SEED.." in seed storage");pause(1000)
+  elseif not bot:getInventory():canCollect(SEED)then
+   note("Seed refill waits for inventory space: "..SEED);pause(1000)
+  else
+   for _,o in ipairs(stacks)do
+    guard()
+    if count(SEED)>0 then break end
+    local x,y=objectTile(o)
+    if approach(x,y)then
+     guard();local dx,dy=o.x/32-bot.x,o.y/32-bot.y
+     if dx*dx+dy*dy<=100 then
+      bot:collectObject(o.oid,10);delay("collect")
+      local at=elapsed;while count(SEED)==0 and elapsed-at<1000 do guard();pause(100)end
+     end
+    end
+   end
+   if count(SEED)==0 then note("Seed pickup pending/unreachable; rescanning "..SEED);pause(500)end
+  end
+ end
+ log("Seed refill complete: "..SEED.." carried="..count(SEED))
+ farm()
+end
+
+local function close(x,y)return math.max(math.abs(bot.x-x),math.abs(bot.y-y))<=2 end
+local function harvestRoot(x,y,anchor)
+ -- Reuse the tree batch's anchor above the roots. Never path into a solid root.
+ anchor=anchor or x
+ if math.abs(anchor-x)>2 then return false end
+ for attempt=1,(CONFIG.roots and CONFIG.roots.max_hits or 4)do
+  farm()
+  local t,above=tile(x,y),tile(x,y-1)
+  if not t or t.fg~=MATURE then return true end
+  if not above or above.fg~=0 then return false end
+  if count(CUTTING)>=CONFIG.cutting_store_at then storeProfits()end
+  if bot.x~=anchor or bot.y~=y-1 then
+   if not walk(anchor,y-1)then return false end
+  end
+  guard();t,above=tile(x,y),tile(x,y-1)
+  if not t or t.fg~=MATURE then return true end
+  if not above or above.fg~=0 or not access(x,y)or not close(x,y)then return false end
+  if REMOTE then
+   if not REMOTE:beginRoot(FARM,x,y)then return false end
+   -- The HTTP exchange can deliver a tile update: reread AFTER ownership checks.
+   guard();if not REMOTE:authorizeRoot()then return false end
+   t,above=tile(x,y),tile(x,y-1)
+   if not t or t.fg~=MATURE then return true end
+   if not above or above.fg~=0 or not access(x,y)or not close(x,y)then return false end
+   REMOTE:setPhase("harvesting_root")
+  end
+  local sent=elapsed
+  bot:hit(x,y);delay("hit")
+  if REMOTE then
+   local ping=0;pcall(function()ping=bot:getPing()end)
+   if type(ping)~="number"then ping=0 end
+   local sync=math.max(CONFIG.roots.hit_sync_ms,math.min(3000,ping*2))
+   if elapsed-sent<sync then pause(sync-(elapsed-sent))end
+  end
+ end
+ farm();local live=tile(x,y)
+ if live and live.fg==MATURE then note("Mature root unchanged after 4 hits: "..x..","..y.."; revisit next pass");return false end
+ return true
+end
+local function plotService(x,y,anchor,plantOnly)
+ if REMOTE then REMOTE:setPhase(plantOnly and "planting"or "harvesting_tree")end
+ farm()
+ local t,s=tile(x,y),tile(x,y+1)
+ if not t or not support(s)or(t.fg~=0 and t.fg~=SEED)then return false end
+ if plantOnly and t.fg==SEED then return true end
+ if t.fg==SEED and not ready(t)then return false end
+ if not walk(anchor,y)then return false end
+ while true do
+  farm();t,s=tile(x,y),tile(x,y+1)
+  if not t or not support(s)or not access(x,y)or not close(x,y)then return false end
+  if t.fg==SEED then
+   if plantOnly or not ready(t)then return true end
+   if count(BLOCK)>=200 then return false end
+   bot:hit(x,y);delay("harvest")
+   -- Re-read both tiles after every hit. No planting before root maturity is checked.
+  elseif t.fg==0 then
+   if s.fg==MATURE then
+    if not harvestRoot(x,y+1,anchor)then return false end
+    farm();t,s=tile(x,y),tile(x,y+1)
+    if not t or t.fg~=0 or not support(s)or s.fg==MATURE then return false end
+    if not walk(anchor,y)then return false end
+   end
+   if count(SEED)==0 then
+    fetchSeeds()
+    if not walk(anchor,y)then return false end
+   end
+   farm();t,s=tile(x,y),tile(x,y+1)
+   if not t or t.fg~=0 or not support(s)or s.fg==MATURE or not access(x,y)or not close(x,y)then return false end
+   if REMOTE then REMOTE:setPhase("planting")end
+   bot:place(x,y,SEED);delay("plant")
+  else return false end
+ end
+end
+local function scanPlots()
+ farm();local result,empty={},0
+ for _,s in pairs(bot:getWorld():getTiles())do
+  local x,y=s.x,s.y-1
+  if y>=0 and support(s)then
+   -- Every valid support is considered, including Y1 soil -> Y0 trees.
+   -- No row, edge-column or PNB-stand planting exclusions.
+   local t=tile(x,y)
+   if t and(t.fg==0 or t.fg==SEED)and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)then
+    if t.fg==0 then empty=empty+1 end
+    if t.fg==0 or ready(t)then result[#result+1]={x=x,y=y}end
+   end
+  end
+ end
+ table.sort(result,function(a,b)if a.y~=b.y then return a.y<b.y end;return a.x<b.x end)
+ return result,empty
+end
+local pnbSlots={}
+local homeWorld,homeStand
+local pnbPending=false
+local function collectOn()
+ bot.collect_range=CONFIG.collect_range;bot.collect_all=true;bot.ignore_gems=CONFIG.ignore_gems==true;bot.auto_collect=true
+end
+local function home()
+ if REMOTE then REMOTE:releaseRoot()end
+ if homeWorld and present(homeWorld)then
+  -- Home entry accepts the main/white door: it has no door-ID requirement.
+  enter(homeWorld,"");collectOn();return
+ end
+ bot.auto_collect=false
+ waitOnline()
+ while elapsed-warpAt<math.max(10000,native("warp"))do waitOnline();pause(100)end
+ -- Exactly one /home per trip. Loading/EXIT/reconnect must never resend it.
+ expected=nil;synced=nil
+ bot:say("/home");warpAt=elapsed
+ local candidate,stableAt
+ while true do
+  waitOnline()
+  local n=name()
+  if n~=""and n~="EXIT"and loaded(n)then
+   if candidate~=n then candidate=n;stableAt=elapsed end
+   if elapsed-stableAt>=2000 then
+    -- Accept a loaded home even at fg=6, or if /home returns to the same world.
+    if homeWorld~=n then homeStand=nil end
+    homeWorld=n;expected={world=n,door=""};synced=n
+    log("Home ready: "..n);collectOn();return
+   end
+  else
+   candidate=nil;stableAt=nil
+   note("Waiting for /home world state; request already sent")
+  end
+  pause(100)
+ end
+end
+
+local function useHomePNB()
+ local p=CONFIG.pnb
+ if botIndex and botIndex>(p and p.home_above_index or 8)then return true end
+ local item=info(BLOCK)
+ return(not p or p.full_collision_home)and item and item.collision_type==1
+end
+local function pnbWorld()
+ if useHomePNB()then home()else farm()end
+end
+local function pnbCellSafe(x,y)
+ local target=tile(x,y)
+ return target and(target.fg==0 or target.fg==BLOCK)
+  and(target.bg==0 or target.bg==BLOCK)and not support(tile(x,y+1))and access(x,y)
+end
+local function footprintSafe(p,allowBlocks)
+ if not useHomePNB()then
+  if not open(tile(p.x,p.y))or not access(p.x,p.y)then return false end
+  for dy=-2,2 do if not pnbCellSafe(p.x-1,p.y+dy)then return false end end
+  return true
+ end
+ local standing=tile(p.x,p.y)
+ if not standing or standing.fg~=0 or not access(p.x,p.y)then return false end
+ local floor=tile(p.x,p.y+1)
+ local floorInfo=floor and floor.fg~=0 and info(floor.fg)
+ -- A clear tile in midair is not a stable stand. Require real solid ground
+ -- directly below the bot; background walls and non-solid decorations do not count.
+ if(not CONFIG.pnb or CONFIG.pnb.require_ground)and(not floorInfo or floorInfo.collision_type~=1)then return false end
+ for dx=-2,2 do
+  local x=p.x+dx
+  -- Keep the whole movement row empty; five targets are the row above.
+  local lane=tile(x,p.y)
+  if not lane or lane.fg~=0 or not access(x,p.y)or not pnbCellSafe(x,p.y-1)then return false end
+  local target=tile(x,p.y-1)
+  if not allowBlocks and(target.fg~=0 or target.bg~=0)then return false end
+ end
+ return true
+end
+local function selectPNBStand()
+ pnbWorld();pnbSlots={}
+ if not useHomePNB()then
+  local p=CONFIG.pnb or{farm_x=1,farm_y=2,farm_spacing=6}
+  stand={x=p.farm_x,y=p.farm_y+(position-1)*p.farm_spacing}
+  if not footprintSafe(stand,true)then note("Farm PNB footprint blocked/protected: 1,"..stand.y);return false end
+  for dy=-2,2 do pnbSlots[#pnbSlots+1]={x=stand.x-1,y=stand.y+dy}end
+  return true
+ end
+ local function choose(p,allowBlocks)
+  if not footprintSafe(p,allowBlocks)then return false end
+  if bot.x~=p.x or bot.y~=p.y then
+   local path=bot:getPath(p.x,p.y)
+   if not path or #path==0 then return false end
+  end
+  stand={x=p.x,y=p.y};homeStand=stand
+  for dx=-2,2 do pnbSlots[#pnbSlots+1]={x=p.x+dx,y=p.y-1}end
+  return true
+ end
+ if homeStand then
+  if choose(homeStand,true)then return true end
+  if pnbPending then note("Pending home PNB footprint blocked; retaining its location");return false end
+ end
+ if bot.x>=2 and bot.x<=bot:getWorld().x-3 and choose({x=bot.x,y=bot.y},false)then return true end
+ -- Try the current row first, then scan the loaded home without visiting candidates.
+ local currentY=bot.y
+ for pass=1,2 do
+  for y=1,bot:getWorld().y-1 do
+   if (pass==1 and y==currentY)or(pass==2 and y~=currentY)then
+    for x=2,bot:getWorld().x-3 do if choose({x=x,y=y},false)then return true end end
+   end
+  end
+ end
+ note("Home has no reachable grounded five-tile PNB footprint: "..homeWorld)
+ return false
+end
+local function approachPNBBlock(x,y)
+ home()
+ if (bot.x~=x or bot.y~=y)and open(tile(bot.x,bot.y))and close(x,y)then return true end
+ local candidates={}
+ for dy=-2,2 do for dx=-2,2 do
+  if dx~=0 or dy~=0 then
+   local px,py=x+dx,y+dy
+   if open(tile(px,py))then candidates[#candidates+1]={x=px,y=py}end
+  end
+ end end
+ table.sort(candidates,function(a,b)
+  return math.abs(a.x-bot.x)+math.abs(a.y-bot.y)<math.abs(b.x-bot.x)+math.abs(b.y-bot.y)
+ end)
+ for _,p in ipairs(candidates)do
+  if walk(p.x,p.y)then
+   home()
+   if (bot.x~=x or bot.y~=y)and open(tile(bot.x,bot.y))and close(x,y)then return true end
+  end
+ end
+ return false
+end
+local function clearHomePNBTiles()
+ if not useHomePNB()then return end
+ while true do
+  home()
+  local targets={}
+  for _,t in pairs(bot:getWorld():getTiles())do
+   if t.fg==BLOCK or t.bg==BLOCK then targets[#targets+1]={x=t.x,y=t.y}end
+  end
+  if #targets==0 then return end
+  pnbPending=true
+  table.sort(targets,function(a,b)
+   return math.abs(a.x-bot.x)+math.abs(a.y-bot.y)<math.abs(b.x-bot.x)+math.abs(b.y-bot.y)
+  end)
+  local changed=false
+  for _,p in ipairs(targets)do
+   local unchanged=0
+   while true do
+    home()
+    local t=tile(p.x,p.y)
+    if not t or(t.fg~=BLOCK and t.bg~=BLOCK)then break end
+    -- Background can only be punched if no unrelated foreground covers it.
+    if not access(p.x,p.y)or(t.fg~=0 and t.fg~=BLOCK)or not approachPNBBlock(p.x,p.y)then break end
+    home();t=tile(p.x,p.y)
+    if not t or(t.fg~=BLOCK and not(t.fg==0 and t.bg==BLOCK))or not access(p.x,p.y)
+     or(bot.x==p.x and bot.y==p.y)or not open(tile(bot.x,bot.y))or not close(p.x,p.y)then break end
+    local fg,bg=t.fg,t.bg
+    bot:hit(p.x,p.y);delay("hit")
+    local live=tile(p.x,p.y)
+    if live and(live.fg~=fg or live.bg~=bg)then changed=true;unchanged=0
+    else unchanged=unchanged+1 end
+    if unchanged>=100 then break end
+   end
+  end
+  if not changed then
+   note("Home cleanup pending: PNB item "..BLOCK.." blocked/unreachable; staying home")
+   pause(500)
+  end
+ end
+end
+local function collectPNBOutputs()
+ pnbWorld();clearHomePNBTiles();storeProfits(pnbWorld)
+ for _,o in pairs(bot:getWorld():getObjects())do
+  local x,y=objectTile(o)
+  local inFootprint=false
+  for _,p in ipairs(pnbSlots)do if p.x==x and p.y==y then inFootprint=true;break end end
+  if (o.id==SEED or o.id==BLOCK)and inFootprint then
+   pnbPending=true
+   if not bot:getInventory():canCollect(o.id)then note("PNB pickup waits for inventory space: "..o.id);return nil end
+   if not walk(stand.x,stand.y)then return nil end
+   pnbWorld()
+   if not footprintSafe(stand,true)then return nil end
+   local dx,dy=o.x/32-bot.x,o.y/32-bot.y
+   if dx*dx+dy*dy<=100 then bot:collectObject(o.oid,10);delay("collect")end
+   return false -- re-read inventory/objects before filling another batch or leaving
+  end
+ end
+ return true
+end
+local function pnb()
+ if REMOTE then REMOTE:releaseRoot();REMOTE:setPhase("pnb")end
+ -- Clear old placed blocks of this crop even if there are none left carried.
+ if useHomePNB()then home();clearHomePNBTiles()end
+ if not selectPNBStand()then farm();return false end
+ local unchanged=0
+ local function finish(ok)clearHomePNBTiles();farm();return ok end
+ while true do
+  local worked,changed=false,false
+  for phase=1,2 do
+   for _,p in ipairs(pnbSlots)do
+    pnbWorld()
+    if not useHomePNB()then storeProfits(pnbWorld)end
+    if not footprintSafe(stand,true)then note("PNB footprint changed/protected");return finish(false)end
+    local t=tile(p.x,p.y)
+    local shouldAct=(phase==1 and t.fg==0 and t.bg==0 and count(BLOCK)>0)
+     or(phase==2 and(t.fg==BLOCK or t.bg==BLOCK))
+    if shouldAct then
+     if not walk(stand.x,stand.y)then note("PNB stand unreachable");return finish(false)end
+     pnbWorld()
+     if bot.x~=stand.x or bot.y~=stand.y or not footprintSafe(stand,true)then return finish(false)end
+     t=tile(p.x,p.y);local before,beforeBG=t.fg,t.bg
+     if phase==1 and before==0 and beforeBG==0 and count(BLOCK)>0 then
+      pnbPending=true;bot:place(p.x,p.y,BLOCK);delay("place");worked=true
+     elseif phase==2 and(before==BLOCK or beforeBG==BLOCK)then
+      bot:hit(p.x,p.y);delay("hit");worked=true
+     end
+     local live=tile(p.x,p.y)
+     if live and(live.fg~=before or live.bg~=beforeBG)then changed=true end
+    end
+   end
+  end
+  pnbWorld()
+  local remaining=false
+  for _,p in ipairs(pnbSlots)do
+   local t=tile(p.x,p.y)
+   if t and(t.fg==BLOCK or t.bg==BLOCK)then remaining=true end
+  end
+  if not remaining then
+   local collected=collectPNBOutputs()
+   if collected and count(BLOCK)==0 then pnbPending=false;return finish(true)end
+   if collected==nil then return finish(false)end
+   unchanged=0
+  end
+  unchanged=changed and 0 or unchanged+1
+  if (not worked and remaining)or unchanged>=100 then note("PNB waiting for tile updates; revisit next pass");return finish(false)end
+ end
+end
+
+local function parseFarm(entry)
+ local parts={}
+ for part in(entry.."|"):gmatch("(.-)|")do parts[#parts+1]=part:match("^%s*(.-)%s*$")end
+ assert(#parts>=1 and #parts<=3 and parts[1]~="","Farm format: WORLD|DOOR|ITEM_ID")
+ local selectedID
+ if #parts<3 then selectedID=8623 -- preserve older Flowering Lattice entries
+ else selectedID=tonumber(parts[3]);assert(selectedID and selectedID%1==0,"Farm item ID must be an integer")end
+ local selected=info(selectedID)
+ assert(selected and selected.name,"Farm item lookup failed: "..selectedID)
+ local crop=tostring(selected.name):gsub(" Seed$","")
+ assert(supported[crop],"Unsupported farm crop: "..tostring(selected.name).."; choose a supported Bountiful crop block/seed ID")
+ return parts,selectedID,crop
+end
+
+local function initialize(farmIndex)
+ visitQueue=nil;visitFilling=nil
+ local index=bot.index
+ if type(index)~="number"then for i,b in ipairs(getBots())do if b==bot or b.name==bot.name then index=i;break end end end
+ assert(type(index)=="number"and index>=CONFIG.start_index,"Bot index unavailable/unassigned")
+ botIndex=index
+ local effective=index-CONFIG.start_index
+ position=effective+1 -- each executed bot keeps a distinct vertical PNB slot
+ currentFarmIndex=farmIndex or 1 -- every bot starts at the FIRST farm
+ local entry=assert(CONFIG.farms[currentFarmIndex],"No farm configured for this bot")
+ local parts,selectedID,crop=parseFarm(entry)
+ local function resolve(suffix)
+  local expected=crop..suffix
+  local item=info(expected)
+  assert(item and item.id and item.name==expected,"Crop item lookup failed: "..expected)
+  return item.id
+ end
+ BLOCK,SEED,ROOT,MATURE,CUTTING=resolve(""),resolve(" Seed"),resolve(" Roots"),resolve(" Mature Roots"),resolve(" Root Cutting")
+ if crop=="Bountiful Flowering Lattice"then
+  local confirmed=info(8740)
+  assert(confirmed and confirmed.name==crop.." Root Cutting","Item 8740 is not Flowering Lattice Root Cutting")
+  CUTTING=8740
+ end
+ assert(selectedID==BLOCK or selectedID==SEED,"Farm ID must be the crop block or seed")
+ local stores=CONFIG.seed_storages or {}
+ seedStorage=stores[SEED]or stores[crop]
+ if not seedStorage and supported[crop]~="intermediate"then seedStorage=CONFIG.seed_storage end
+ assert(seedStorage and type(seedStorage.world)=="string"and seedStorage.world~="",
+  "Configure seed storage for "..crop.." (seed "..SEED..")")
+ seedStorage.world=seedStorage.world:upper()
+ treePairs={[SEED]=BLOCK}
+ FARM=parts[1]:upper();FARM_DOOR=parts[2]and parts[2]~=""and parts[2]or CONFIG.farm_door
+ stand=nil -- home PNB stand is selected from its loaded, reachable empty space
+ log("Assigned "..FARM.." | "..crop.." | block="..BLOCK.." seed="..SEED.." roots="..ROOT.." mature="..MATURE.." cutting="..CUTTING)
+ if REMOTE then REMOTE:applied()end
+end
+
+local function plotPending(p)
+ local t,s=tile(p.x,p.y),tile(p.x,p.y+1)
+ return t and support(s)and(t.fg==0 or ready(t))and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)
+end
+local function fillEmptyPlots()
+ local plots=scanPlots()
+ for _,p in ipairs(plots)do
+  farm()
+  local t=tile(p.x,p.y)
+  if t and t.fg==0 then
+   local left=math.floor(p.x/5)*5
+   local anchor=math.floor((left+math.min(bot:getWorld().x-1,left+4))/2)
+   plotService(p.x,p.y,anchor,true)
+   if count(CUTTING)>=CONFIG.cutting_store_at then storeProfits()end
+  end
+ end
+ local _,remaining=scanPlots()
+ if remaining>0 then note("Plant-first phase: "..remaining.." empty plots still pending");return false end
+ log("Plant-first phase complete: "..FARM)
+ return true
+end
+local function farmPass()
+ farm()
+ if REMOTE and REMOTE.visitAllowed and not REMOTE:visitAllowed(FARM,BLOCK,SEED,currentFarmIndex)then
+  REMOTE:releaseRoot()
+  if (count(BLOCK)>0 or pnbPending)and not pnb()then return false end
+  log("Current visit removed/changed; finish inventory cleanup before next configured farm")
+  visitQueue={};return true
+ end
+ if not visitQueue then
+  local plots,empty=scanPlots() -- fresh getTiles() table for this farm visit
+  visitQueue=plots -- one visit's work, retained across PNB/storage interruptions
+  visitFilling=empty>0
+  if visitFilling then log("Plant empty plots first: "..empty.." in "..FARM)end
+  if #plots==0 then log("Farm "..FARM..": getTiles scan has no ready/empty plots; next farm")
+  else log("Farm "..FARM..": getTiles work="..#plots.."; empty="..empty)end
+ end
+ if visitFilling then
+  if not fillEmptyPlots()then return false end
+  visitFilling=false
+ end
+ for _,p in ipairs(visitQueue)do
+  if not p.done then
+   if count(BLOCK)>=200 then break end
+   if not plotPending(p)then p.done=true
+   else
+    local left=math.floor(p.x/5)*5
+    local anchor=math.floor((left+math.min(bot:getWorld().x-1,left+4))/2)
+    local serviced=plotService(p.x,p.y,anchor)
+    if serviced or not plotPending(p)then p.done=true end
+   end
+   if count(CUTTING)>=CONFIG.cutting_store_at then storeProfits()end
+  end
+ end
+ if (count(BLOCK)>0 or pnbPending)and not pnb()then return false end
+ storeProfits()
+ if count(BLOCK)>0 then return false end
+ for _,p in ipairs(visitQueue)do
+  if not p.done then
+   if plotPending(p)then return false end
+   p.done=true
+  end
+ end
+ return true
+end
+
+local function nextFarm()
+ visitQueue=nil;visitFilling=nil
+ local previous=FARM
+ local nextConfig,nextIndex=CONFIG,currentFarmIndex%#CONFIG.farms+1
+ if REMOTE then
+  nextConfig,nextIndex=REMOTE:nextVisit(CONFIG,currentFarmIndex)
+  if #nextConfig.farms==0 then
+   if count(SEED)>0 then toStore(seedStorage,SEED,0)end
+   if count(CUTTING)>0 then toStore(CONFIG.pack_storage,CUTTING,0)end
+   nextConfig,nextIndex=REMOTE:waitForVisit()
+  end
+ end
+ local _,_,nextCrop=parseFarm(assert(nextConfig.farms[nextIndex],"Next farm missing"))
+ local currentCrop=assert(info(BLOCK)).name
+ if nextCrop~=currentCrop then
+  -- Flush the outgoing crop before initialize changes item/storage IDs.
+  log("Changing crop: unload remaining seeds and root cuttings")
+  if count(SEED)>0 then toStore(seedStorage,SEED,0)end
+  if count(CUTTING)>0 then toStore(CONFIG.pack_storage,CUTTING,0)end
+ end
+ local configChanged=nextConfig~=CONFIG
+ CONFIG=nextConfig
+ if nextIndex~=currentFarmIndex or configChanged then
+  log("Farm pass finished: "..previous.."; next="..nextIndex.."/"..#CONFIG.farms)
+  initialize(nextIndex)
+  farm()
+ else
+  farm();note("Farm pass finished; waiting for ready trees");pause(500)
+ end
+end
+local function run()
+ if #CONFIG.farms==0 or CONFIG.seed_storage.world==""or CONFIG.pack_storage.world==""then
+  log("Configure farms, seed storage and pack/root-cutting storage first");return
+ end
+ CONFIG.seed_storage.world=CONFIG.seed_storage.world:upper()
+ CONFIG.pack_storage.world=CONFIG.pack_storage.world:upper()
+ assert(CONFIG.seed_store_at>=CONFIG.seed_reserve+CONFIG.seed_store_batch and CONFIG.seed_store_at<=200,"Invalid seed thresholds")
+ initialize();bot.auto_reconnect=true
+ for _,key in ipairs({"auto_farm","auto_plant","auto_harvest","auto_transfer","rotation"})do
+  pcall(function()if bot[key]then bot[key].enabled=false end end)
+ end
+ log("Starting rotation at farm "..currentFarmIndex.."/"..#CONFIG.farms.."; shared plots; home PNB for full collision or bot index >8; other crops farm PNB; worker "..position)
+ while true do
+  if farmPass()then nextFarm()end
+  pause(100)
+ end
+end
+if rawget(_G,"LATTICE_ROTATION_TEST")then
+ return{config=CONFIG,initialize=initialize,run=run,farm=farm,service=plotService,harvestRoot=harvestRoot,
+  scan=scanPlots,pnb=pnb,selectPNBStand=selectPNBStand,getPNBSlots=function()return pnbSlots end,pass=farmPass,fillEmpty=fillEmptyPlots,nextFarm=nextFarm,store=storeProfits,fetch=fetchSeeds,pause=pause,
+  buyGrowSpray=buyGrowSpray,getCutting=function()return CUTTING end,getStand=function()return stand end,
+  getItems=function()return{block=BLOCK,seed=SEED,root=ROOT,mature=MATURE,cutting=CUTTING,farm=FARM,door=FARM_DOOR,farmIndex=currentFarmIndex,position=position,seedStorage=seedStorage.world}end}
+end
+run()

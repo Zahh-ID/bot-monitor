@@ -1,0 +1,1 @@
+import{readFile,writeFile}from'node:fs/promises';const src=new URL('../../../automation/harvestpnb/LATTICE_ROOT_ROTATION.lua',import.meta.url);const dest=new URL('../lua/LATTICE_ROOT_ROTATION.lua',import.meta.url);await writeFile(dest,await readFile(src,'utf8'),'utf8');console.log('Updated bundled rotation from canonical workspace script');

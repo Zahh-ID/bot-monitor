@@ -1,0 +1,3 @@
+import{worker,body,json,error}from'../../../lib/http.mjs';import{getControlStore}from'../../../lib/control-store.mjs';
+export const runtime='nodejs';export const dynamic='force-dynamic';
+export async function POST(req){const denied=worker(req);if(denied)return denied;try{const r=await body(req);if(r.protocol!=='bountiful-root-rotation/v1')return json({error:'Only the managed Bountiful root-rotation protocol is accepted'},400);if(!['register','sync','claim','renew','release'].includes(r.action))return json({error:'Unknown worker action'},400);const s=await getControlStore();return json(await s[r.action](r))}catch(e){return error(e)}}
