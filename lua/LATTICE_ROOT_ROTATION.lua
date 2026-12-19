@@ -621,6 +621,11 @@ local function collectOn()
  bot.collect_range=CONFIG.collect_range;bot.collect_all=true;bot.ignore_gems=CONFIG.ignore_gems==true;bot.auto_collect=true
 end
 local function home()
+ -- Capture the departure before HTTP/reconnect/cooldown waits can finish a
+ -- pending home transition. Otherwise an arrived home becomes its own origin
+ -- and is rejected forever. The expected destination also covers late arrivals
+ -- immediately before this call while a farm/storage destination remains set.
+ local origin=expected and expected.world or name()
  if REMOTE then REMOTE:releaseRoot()end
  if homeWorld==FARM then homeWorld=nil;homeStand=nil end
  local function resumeKnownHome()
@@ -638,7 +643,6 @@ local function home()
  if resumeKnownHome()then return end
  -- A loaded origin/farm is not a /home response. Wait for the transition;
  -- retry only after five seconds and a loaded online world, never during EXIT.
- local origin=name()
  expected=nil;synced=nil
  bot:say("/home");warpAt=elapsed
  local candidate,stableAt
@@ -654,7 +658,7 @@ local function home()
    end
   else
    candidate=nil;stableAt=nil
-   note("Waiting for /home destination; farm/origin is not home")
+   note("Waiting for /home destination; current="..n.."; departure="..origin.."; status="..tostring(bot.status))
    if loaded(n)and elapsed-warpAt>=5000 then
     guard() -- online/command guards, with no farm-return destination set
     if online()and loaded(name())then

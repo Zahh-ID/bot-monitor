@@ -245,6 +245,29 @@ class ManagedRotationTests(unittest.TestCase):
         function bot:say()error('home arrived during cooldown; no new command needed')end
         assert(api.selectPNBStand()and current==homeWorld)
         """)
+    def test_first_home_arrival_during_reconnect_cooldown_is_not_rejected_as_origin(self):
+        l=load();l.execute("""
+        current={name='EXIT'};bot.status=26;recover=clock+.3;recoveryWorld='FARM'
+        api.farm()
+        -- First-ever home destination arrives while the native warp guard waits.
+        recover=clock+1;recoveryWorld='HOME';local commands=0
+        function bot:say(text)
+         assert(text=='/home');commands=commands+1
+         assert(commands<3,'arrived home was incorrectly remembered as the origin')
+         current=homeWorld;self.x=6;self.y=3
+        end
+        assert(api.selectPNBStand()and current==homeWorld and commands<=1)
+        """)
+    def test_first_home_already_arrived_with_stale_farm_destination(self):
+        l=load();l.execute("""
+        current=homeWorld;bot.x=6;bot.y=3;local commands=0
+        function bot:say(text)
+         assert(text=='/home');commands=commands+1
+         assert(commands==1,'already-arrived home must not loop /home')
+        end
+        assert(api.selectPNBStand()and current==homeWorld and commands==1)
+        assert(api.selectPNBStand()and commands==1)
+        """)
     def test_claim_backoff_does_not_path_to_empty_mature_root(self):
         l=load();l.execute("""
         function remote:rootReady()return false end
