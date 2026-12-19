@@ -367,6 +367,7 @@ local function farm()
  bot.collect_range=CONFIG.collect_range;bot.collect_all=true;bot.ignore_gems=CONFIG.ignore_gems==true;bot.auto_collect=true
 end
 local function toStore(destination,id,keep)
+ if count(id)<=keep then return false end
  if REMOTE then REMOTE:releaseRoot();REMOTE:setPhase("storing")end
  activeStorage=destination
  cursor=storageCursors[destination]
@@ -391,19 +392,23 @@ local function toStore(destination,id,keep)
   end
  end
  if REMOTE then REMOTE:setPhase("storing");REMOTE:storage(destination.world)end
+ return true
 end
 local function storeProfits(returnToWork)
  local seedTrip=count(SEED)>=CONFIG.seed_store_at
+ local cuttingTrip=count(CUTTING)>=CONFIG.cutting_store_at or(seedTrip and count(CUTTING)>0)
+ if not seedTrip and not cuttingTrip then return false end
  if seedTrip then
   local keep=math.max(CONFIG.seed_reserve,count(SEED)-CONFIG.seed_store_batch)
   log("Seed profit: store "..(count(SEED)-keep).."; retain "..keep)
   toStore(seedStorage,SEED,keep)
  end
- if count(CUTTING)>=CONFIG.cutting_store_at or(seedTrip and count(CUTTING)>0)then
+ if cuttingTrip then
   log("Root cuttings to pack storage: "..count(CUTTING))
   toStore(CONFIG.pack_storage,CUTTING,0)
  end
- if returnToWork then returnToWork()else farm()end
+ if returnToWork~=false then if returnToWork then returnToWork()else farm()end end
+ return true
 end
 local function collectFarmItem(id)
  farm()
@@ -420,10 +425,13 @@ local function collectFarmItem(id)
 end
 local function fetchSeeds()
  if count(SEED)>0 then seedStockEmpty=false;return true end
+ if count(BLOCK)>0 then return false end -- PNB carried blocks before an external refill
  if seedStockEmpty then return false end
  -- Recover this crop's floating seeds before checking external stock.
  collectFarmItem(SEED)
  if count(SEED)>0 then return true end
+ collectFarmItem(BLOCK)
+ if count(BLOCK)>0 then return false end
  if REMOTE then REMOTE:releaseRoot();REMOTE:setPhase("taking_seed")end
  bot.auto_collect=false
  enter(seedStorage.world,seedStorage.door)
@@ -866,7 +874,7 @@ local function fillEmptyPlots()
  end
  local _,remaining=scanPlots()
  if remaining>0 then
-  if seedStockEmpty and count(SEED)==0 then return true end
+  if count(SEED)==0 and(seedStockEmpty or count(BLOCK)>0)then return true end
   note("Plant-first phase: "..remaining.." empty plots still pending");return false
  end
  log("Plant-first phase complete: "..FARM)
@@ -914,13 +922,13 @@ local function farmPass()
   if o.id==BLOCK then note("Harvested blocks still pending collection; revisit before leaving farm");return false end
  end
  if count(SEED)>0 then seedStockEmpty=false end
- storeProfits()
- if count(BLOCK)>0 then return false end
+ -- Completed visits unload once in nextFarm; only pending work needs a return trip.
+ if count(BLOCK)>0 then storeProfits();return false end
  for _,p in ipairs(visitQueue)do
   if not p.done then
    if plotPending(p)then
     local t,s=tile(p.x,p.y),tile(p.x,p.y+1)
-    if not(seedStockEmpty and count(SEED)==0 and t.fg==0 and s.fg~=MATURE)then return false end
+    if not(seedStockEmpty and count(SEED)==0 and t.fg==0 and s.fg~=MATURE)then storeProfits();return false end
    end
    p.done=true
   end
@@ -948,6 +956,8 @@ local function nextFarm()
   log("Changing crop: unload remaining seeds and root cuttings")
   if count(SEED)>0 then toStore(seedStorage,SEED,0)end
   if count(CUTTING)>0 then toStore(CONFIG.pack_storage,CUTTING,0)end
+ else
+  storeProfits(false) -- same crop: store threshold profit, then go straight to next visit
  end
  local configChanged=nextConfig~=CONFIG
  CONFIG=nextConfig

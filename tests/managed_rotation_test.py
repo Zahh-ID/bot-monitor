@@ -96,4 +96,65 @@ class ManagedRotationTests(unittest.TestCase):
         assert(inventory[8622]==0 and inventory[8623]>0)
         assert(api.pass()and farm:getTile(2,2).fg==8623)
         """)
+    def test_carried_blocks_are_pnbd_before_external_seed_refill(self):
+        l=load();l.execute("""
+        inventory={[8622]=1};object(storage,8623,80,2,4)
+        for _,t in pairs(farm.tiles)do
+         if t.fg==8623 then t.fg=0 elseif t.fg==8624 or t.fg==8626 then t.fg=8772 end
+        end
+        actions={}
+        assert(not api.pass())
+        assert(inventory[8622]==0 and inventory[8623]>0)
+        for _,a in ipairs(actions)do assert(a[1]~='warp' or a[2]~='STORE','PNB could supply seeds without storage')end
+        """)
+    def test_profit_check_without_work_does_not_move_or_call_return_callback(self):
+        l=load();l.execute("""
+        inventory={[8623]=80};actions={}
+        assert(api.store(function()error('unneeded return trip')end)==false)
+        assert(#actions==0)
+        """)
+    def test_same_crop_profit_storage_goes_straight_to_next_farm(self):
+        l=load();l.execute("""
+        makeWorld('NEXT');cfg.farms={'FARM|COKZAHH|8623','NEXT|COKZAHH|8623'}
+        function remote:nextVisit(old,index)return cfg,2 end
+        inventory={[8623]=180};actions={}
+        api.nextFarm()
+        assert(inventory[8623]==80 and current.name=='NEXT')
+        local stored=false
+        for _,a in ipairs(actions)do if a[1]=='warp'then
+         if a[2]=='STORE'then stored=true end
+         assert(not(stored and a[2]=='FARM'),'old farm bounce after storing')
+        end end
+        assert(stored)
+        """)
+    def test_completed_crop_does_not_store_profit_before_final_unload(self):
+        l=load();l.execute("""
+        local get=getInfo;local crop='Bountiful Bamboo Background'
+        local data={
+         [9000]={id=9000,name=crop,collision_type=0},[9001]={id=9001,name=crop..' Seed'},
+         [9002]={id=9002,name=crop..' Roots'},[9004]={id=9004,name=crop..' Mature Roots'},
+         [9006]={id=9006,name=crop..' Root Cutting'}}
+        function getInfo(id)
+         if type(id)=='string'then for _,v in pairs(data)do if v.name==id then return v end end end
+         return data[id]or get(id)
+        end
+        makeWorld('NEXT');cfg.farms={'FARM|COKZAHH|8623','NEXT|COKZAHH|9000'}
+        cfg.seed_storages[9001]={world='STORE',door='COKZAHH'}
+        function remote:nextVisit(old,index)return cfg,2 end
+        for _,t in pairs(farm.tiles)do if t.fg==8624 or t.fg==8626 then
+         t.fg=8772;local p=farm:getTile(t.x,t.y-1);p.fg=8623;p.ready=false
+        end end
+        inventory={[8623]=180,[8740]=7};actions={}
+        assert(api.pass()and inventory[8623]==180)
+        api.nextFarm();assert(current.name=='NEXT' and inventory[8623]==0 and inventory[8740]==0)
+        local seedDrops=0;local left=false
+        for _,a in ipairs(actions)do
+         if a[1]=='drop'and a[2]==8623 then seedDrops=seedDrops+1;assert(a[3]==180)end
+         if a[1]=='warp'then
+          if a[2]=='STORE'or a[2]=='PACK'then left=true end
+          assert(not(left and a[2]=='FARM'),'unneeded old farm return during transition')
+         end
+        end
+        assert(seedDrops==1)
+        """)
 if __name__=='__main__':unittest.main()
