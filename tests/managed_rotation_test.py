@@ -290,4 +290,50 @@ class ManagedRotationTests(unittest.TestCase):
         assert(api.pnb()and current==farm and inventory[8623]==30)
         for _,o in pairs(homeWorld.objects)do assert(o.id~=8623)end
         """)
+    def test_farm_seed_in_collect_range_does_not_findpath(self):
+        l=load();l.execute("""
+        inventory[8623]=0;object(farm,8623,80,12,4);actions={}
+        function bot:findPath()error('item already within collection range 10')end
+        assert(api.fetch()and inventory[8623]==80 and #actions==0)
+        """)
+    def test_native_collection_during_path_lookup_cancels_stale_movement(self):
+        l=load();l.execute("""
+        inventory[8623]=0;bot.x=0;bot.y=0
+        object(farm,8623,10,12,7);object(farm,8623,10,13,7);actions={}
+        local path=bot.getPath
+        function bot:getPath(x,y)
+         farm.objects={};inventory[8623]=20
+         return path(self,x,y)
+        end
+        function bot:findPath()error('native collection already removed both targets')end
+        assert(api.fetch()and inventory[8623]==20 and #actions==0)
+        """)
+    def test_full_inventory_does_not_walk_after_floating_farm_blocks(self):
+        l=load();l.execute("""
+        for _,t in pairs(farm.tiles)do if t.fg==8624 or t.fg==8626 then
+         t.fg=8772;local p=farm:getTile(t.x,t.y-1);p.fg=8623;p.ready=false
+        end end
+        object(farm,8622,20,12,7);actions={}
+        local inventoryFn=bot.getInventory
+        function bot:getInventory()
+         local inv=inventoryFn(self);local can=inv.canCollect
+         function inv:canCollect(id)if id==8622 then return false end;return can(self,id)end
+         return inv
+        end
+        assert(not api.pass()and #actions==0)
+        """)
+    def test_protected_tree_and_root_are_rejected_before_movement(self):
+        l=load();l.execute("""
+        actions={}
+        function farm:hasAccess(x,y)if x==2 or(x==3 and y==3)then return 0 end;return 2 end
+        function bot:findPath()error('no movement to protected work')end
+        assert(not api.service(2,2,2)and not api.service(3,2,3)and #actions==0 and remote.begin==0)
+        """)
+    def test_tree_no_longer_ready_after_path_lookup_is_not_visited(self):
+        l=load();l.execute("""
+        actions={};order={};local path=bot.getPath
+        function bot:getPath(x,y)farm:getTile(2,2).ready=false;return path(self,x,y)end
+        function bot:findPath()error('another worker already changed this tree')end
+        assert(not api.service(2,2,2)and #actions==0 and #order==0)
+        """)
 if __name__=='__main__':unittest.main()

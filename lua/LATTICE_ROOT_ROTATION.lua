@@ -160,14 +160,15 @@ local function open(t)
  local item=info(t.fg)
  return item and item.collision_type==0
 end
-local function walk(x,y)
+local function walk(x,y,stillNeeded)
  guard()
+ if stillNeeded and not stillNeeded()then return false end
  if bot.x==x and bot.y==y then return true end
  if not open(tile(x,y))then return false end
  local path=bot:getPath(x,y)
  if not path or #path==0 then return false end
  guard()
- if not open(tile(x,y))then return false end
+ if not open(tile(x,y))or(stillNeeded and not stillNeeded())then return false end
  bot:findPath(x,y)
  local previous,stalled=bot.x..":"..bot.y,0
  while true do
@@ -180,15 +181,17 @@ local function walk(x,y)
   if stalled>=math.max(10,math.ceil(native("move")/100)*6)then return false end
  end
 end
-local function approach(x,y)
+local function approach(x,y,stillNeeded)
  guard()
+ if stillNeeded and not stillNeeded()then return false end
  if math.max(math.abs(bot.x-x),math.abs(bot.y-y))<=2 then return true end
  local spots={{x=x,y=y}}
  for dy=-2,2 do for dx=-2,2 do
   if dx~=0 or dy~=0 then spots[#spots+1]={x=x+dx,y=y+dy}end
  end end
  for _,p in ipairs(spots)do
-  if open(tile(p.x,p.y))and walk(p.x,p.y)then return true end
+  if stillNeeded and not stillNeeded()then return false end
+  if open(tile(p.x,p.y))and walk(p.x,p.y,stillNeeded)then return true end
  end
  return false
 end
@@ -424,15 +427,38 @@ local function storeProfits(returnToWork)
  if returnToWork~=false then if returnToWork then returnToWork()else farm()end end
  return true
 end
+local function liveObject(oid,id)
+ local w=bot:getWorld()
+ local ok,o=pcall(function()return w:getObject(oid)end)
+ if ok then if o and o.oid==oid and o.id==id then return o end;return end
+ -- Compatibility for older exposed world APIs and the offline fixtures.
+ local objects=w:getObjects()
+ o=objects[oid];if o and o.oid==oid and o.id==id then return o end
+ for _,candidate in pairs(objects)do if candidate.oid==oid and candidate.id==id then return candidate end end
+end
 local function collectFarmItem(id)
  farm()
+ local candidates={}
  for _,o in pairs(bot:getWorld():getObjects())do
-  if o.id==id and count(id)<200 then
-   local x,y=objectTile(o)
-   if approach(x,y)then
-    farm();guard()
-    local dx,dy=o.x/32-bot.x,o.y/32-bot.y
-    if dx*dx+dy*dy<=100 then bot:collectObject(o.oid,10);delay("collect")end
+  if o.id==id then candidates[#candidates+1]={oid=o.oid,distance=(o.x/32-bot.x)^2+(o.y/32-bot.y)^2}end
+ end
+ table.sort(candidates,function(a,b)return a.distance<b.distance end)
+ for _,candidate in ipairs(candidates)do
+  if count(id)>=200 or not bot:getInventory():canCollect(id)then return end
+  local function needed()
+   return present(FARM)and count(id)<200 and bot:getInventory():canCollect(id)and liveObject(candidate.oid,id)~=nil
+  end
+  local o=liveObject(candidate.oid,id)
+  if o then
+   local dx,dy=o.x/32-bot.x,o.y/32-bot.y
+   local reached=dx*dx+dy*dy<=100 -- collect directly within the native range
+   if not reached then local x,y=objectTile(o);reached=approach(x,y,needed)end
+   if reached then
+    farm();guard();o=liveObject(candidate.oid,id)
+    if o and needed()then
+     dx,dy=o.x/32-bot.x,o.y/32-bot.y
+     if dx*dx+dy*dy<=100 then bot:collectObject(o.oid,10);delay("collect")end
+    end
    end
   end
  end
@@ -527,12 +553,24 @@ end
 local function plotLevelAllowed(t,s)
  return cropLevelAllowed()and(not s or s.fg~=MATURE or itemLevelAllowed(MATURE))
 end
+local function plotMoveNeeded(x,y,plantOnly)
+ if not present(FARM)then return false end
+ local t,s=tile(x,y),tile(x,y+1)
+ if not t or not support(s)or not access(x,y)or not plotLevelAllowed(t,s)then return false end
+ if t.fg==SEED then return not plantOnly and ready(t)and count(BLOCK)<200 end
+ if t.fg~=0 then return false end
+ if s.fg==MATURE then
+  return access(x,y+1)and(not REMOTE or not REMOTE.rootReady or REMOTE:rootReady(FARM,x,y+1))
+ end
+ return not(seedStockEmpty and count(SEED)==0)
+end
 local function plotService(x,y,anchor,plantOnly)
  if not cropLevelAllowed()then return false end
  if REMOTE then REMOTE:setPhase(plantOnly and "planting"or "harvesting_tree")end
  farm()
  local t,s=tile(x,y),tile(x,y+1)
- if not t or not support(s)or(t.fg~=0 and t.fg~=SEED)or not plotLevelAllowed(t,s)then return false end
+ if not t or not support(s)or not access(x,y)or(t.fg~=0 and t.fg~=SEED)or not plotLevelAllowed(t,s)then return false end
+ if t.fg==0 and s.fg==MATURE and not access(x,y+1)then return false end
  if t.fg==0 and s.fg==MATURE and REMOTE and REMOTE.rootReady and not REMOTE:rootReady(FARM,x,y+1)then return false end
  if plantOnly and t.fg==SEED then return true end
  if t.fg==SEED and not ready(t)then return false end
@@ -541,11 +579,11 @@ local function plotService(x,y,anchor,plantOnly)
  if t.fg==0 and s.fg~=MATURE and count(SEED)==0 then
   if not fetchSeeds()then return false end
   farm();t,s=tile(x,y),tile(x,y+1)
-  if not t or not support(s)or(t.fg~=0 and t.fg~=SEED)or not plotLevelAllowed(t,s)then return false end
+  if not t or not support(s)or not access(x,y)or(t.fg~=0 and t.fg~=SEED)or not plotLevelAllowed(t,s)then return false end
   if plantOnly and t.fg==SEED then return true end
   if t.fg==SEED and not ready(t)then return false end
  end
- if not walk(anchor,y)then return false end
+ if not walk(anchor,y,function()return plotMoveNeeded(x,y,plantOnly)end)then return false end
  while true do
   farm();t,s=tile(x,y),tile(x,y+1)
   if not t or not support(s)or not access(x,y)or not close(x,y)or not plotLevelAllowed(t,s)then return false end
@@ -560,11 +598,11 @@ local function plotService(x,y,anchor,plantOnly)
     if not harvestRoot(x,y+1,anchor)then return false end
     farm();t,s=tile(x,y),tile(x,y+1)
     if not t or t.fg~=0 or not support(s)or s.fg==MATURE then return false end
-    if not walk(anchor,y)then return false end
+    if not walk(anchor,y,function()return plotMoveNeeded(x,y,plantOnly)end)then return false end
    end
    if count(SEED)==0 then
     if not fetchSeeds()then return false end
-    if not walk(anchor,y)then return false end
+    if not walk(anchor,y,function()return plotMoveNeeded(x,y,plantOnly)end)then return false end
    end
    farm();t,s=tile(x,y),tile(x,y+1)
    if not t or t.fg~=0 or not support(s)or s.fg==MATURE or not access(x,y)or not close(x,y)then return false end
@@ -583,7 +621,7 @@ local function scanPlots()
    -- Every valid support is considered, including Y1 soil -> Y0 trees.
    -- No row, edge-column or PNB-stand planting exclusions.
    local t=tile(x,y)
-   if t and(t.fg==0 or t.fg==SEED)and plotLevelAllowed(t,s)and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)then
+   if t and access(x,y)and(s.fg~=MATURE or access(x,y+1))and(t.fg==0 or t.fg==SEED)and plotLevelAllowed(t,s)and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)then
     if t.fg==0 then empty=empty+1 end
     if t.fg==0 or ready(t)then result[#result+1]={x=x,y=y}end
    end
@@ -921,7 +959,7 @@ end
 
 local function plotPending(p)
  local t,s=tile(p.x,p.y),tile(p.x,p.y+1)
- return t and support(s)and plotLevelAllowed(t,s)and(t.fg==0 or ready(t))and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)
+ return t and support(s)and access(p.x,p.y)and(s.fg~=MATURE or access(p.x,p.y+1))and plotLevelAllowed(t,s)and(t.fg==0 or ready(t))and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)
 end
 local function fillEmptyPlots()
  local plots=scanPlots()
