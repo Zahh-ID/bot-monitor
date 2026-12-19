@@ -666,7 +666,7 @@ local function footprintSafe(p,allowBlocks)
   return true
  end
  local standing=tile(p.x,p.y)
- if not standing or standing.fg~=0 or not access(p.x,p.y)then return false end
+ if not standing or(standing.fg~=0 and standing.fg~=6)or not access(p.x,p.y)then return false end
  local floor=tile(p.x,p.y+1)
  local floorInfo=floor and floor.fg~=0 and info(floor.fg)
  -- A clear tile in midair is not a stable stand. Require real solid ground
@@ -674,9 +674,9 @@ local function footprintSafe(p,allowBlocks)
  if(not CONFIG.pnb or CONFIG.pnb.require_ground)and(not floorInfo or floorInfo.collision_type~=1)then return false end
  for dx=-2,2 do
   local x=p.x+dx
-  -- Keep the whole movement row empty; five targets are the row above.
+  -- Home main doors are walkable; only the five targets above must be empty.
   local lane=tile(x,p.y)
-  if not lane or lane.fg~=0 or not access(x,p.y)or not pnbCellSafe(x,p.y-1)then return false end
+  if not lane or(lane.fg~=0 and lane.fg~=6)or not access(x,p.y)or not pnbCellSafe(x,p.y-1)then return false end
   local target=tile(x,p.y-1)
   if not allowBlocks and(target.fg~=0 or target.bg~=0)then return false end
  end
@@ -699,11 +699,15 @@ local function selectPNBStand()
   end
   stand={x=p.x,y=p.y};homeStand=stand
   for dx=-2,2 do pnbSlots[#pnbSlots+1]={x=p.x+dx,y=p.y-1}end
+  note("Home PNB stand "..homeWorld.." at "..p.x..","..p.y.."; blocks="..count(BLOCK))
   return true
  end
  if homeStand then
   if choose(homeStand,true)then return true end
-  if pnbPending then note("Pending home PNB footprint blocked; retaining its location");return false end
+  local placed=false
+  for dx=-2,2 do local t=tile(homeStand.x+dx,homeStand.y-1);if t and(t.fg==BLOCK or t.bg==BLOCK)then placed=true;break end end
+  if placed then note("Pending home PNB tiles must be cleared before choosing another position");pause(1000);return false end
+  homeStand=nil
  end
  if bot.x>=2 and bot.x<=bot:getWorld().x-3 and choose({x=bot.x,y=bot.y},false)then return true end
  -- Try the current row first, then scan the loaded home without visiting candidates.
@@ -715,7 +719,8 @@ local function selectPNBStand()
    end
   end
  end
- note("Home has no reachable grounded five-tile PNB footprint: "..homeWorld)
+ note("Home has no reachable grounded five-tile PNB footprint: "..homeWorld.."; staying home and retrying")
+ pause(1000)
  return false
 end
 local function approachPNBBlock(x,y)
@@ -786,10 +791,12 @@ local function collectPNBOutputs()
   local x,y=objectTile(o)
   local inFootprint=false
   for _,p in ipairs(pnbSlots)do if p.x==x and p.y==y then inFootprint=true;break end end
-  if (o.id==SEED or o.id==BLOCK)and inFootprint then
+  if (o.id==SEED or o.id==BLOCK)and(inFootprint or useHomePNB())then
    pnbPending=true
    if not bot:getInventory():canCollect(o.id)then note("PNB pickup waits for inventory space: "..o.id);return nil end
-   if not walk(stand.x,stand.y)then return nil end
+   if useHomePNB()then
+    if not approach(x,y)then note("Home PNB output unreachable at "..x..","..y);return nil end
+   elseif not walk(stand.x,stand.y)then return nil end
    pnbWorld()
    if not footprintSafe(stand,true)then return nil end
    local dx,dy=o.x/32-bot.x,o.y/32-bot.y
@@ -803,10 +810,20 @@ local function pnb()
  if not itemLevelAllowed(BLOCK)then return false end
  if REMOTE then REMOTE:releaseRoot();REMOTE:setPhase("pnb")end
  -- Clear old placed blocks of this crop even if there are none left carried.
- if useHomePNB()then home();clearHomePNBTiles()end
- if not selectPNBStand()then farm();return false end
+ if useHomePNB()then
+  if count(BLOCK)>0 then pnbPending=true end
+  home();clearHomePNBTiles()
+ end
+ if not selectPNBStand()then if not useHomePNB()then farm()end;return false end
  local unchanged=0
- local function finish(ok)clearHomePNBTiles();farm();return ok end
+ local function finish(ok)
+  if not ok and useHomePNB()then
+   pnbPending=true
+   note("Home PNB pending; retaining job at "..tostring(homeWorld).." instead of returning to farm")
+   pause(1000);return false
+  end
+  clearHomePNBTiles();farm();return ok
+ end
  while true do
   local worked,changed=false,false
   for phase=1,2 do
@@ -933,6 +950,7 @@ local function farmPass()
   note("Skip farm "..FARM..": crop level unavailable or above bot level; recheck next rotation")
   return true
  end
+ if pnbPending and useHomePNB()then if not pnb()then return false end end
  farm()
  if REMOTE and REMOTE.visitAllowed and not REMOTE:visitAllowed(FARM,BLOCK,SEED,currentFarmIndex)then
   REMOTE:releaseRoot()

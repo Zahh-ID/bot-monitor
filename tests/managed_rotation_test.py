@@ -243,4 +243,51 @@ class ManagedRotationTests(unittest.TestCase):
         assert(not api.service(3,2,3)and not api.harvestRoot(3,3))
         assert(#actions==0 and #order==0 and remote.begin==0)
         """)
+    def test_forced_home_bots_can_pnb_while_standing_on_home_white_door(self):
+        for index in range(9,15):
+            with self.subTest(index=index):
+                l=load('bot.index='+str(index));l.execute("""
+                homeWorld:getTile(6,3).fg=6;homeWorld:getTile(6,4).fg=8772
+                inventory={[8622]=1};actions={}
+                assert(api.pnb()and current==farm and inventory[8622]==0)
+                assert(homeWorld:getTile(6,3).fg==6,'main door must remain untouched')
+                assert(api.getStand().x==6 and api.getStand().y==3)
+                local homes=0
+                for _,a in ipairs(actions)do if a[1]=='say'and a[2]=='/home'then homes=homes+1 end end
+                assert(homes==1)
+                """)
+    def test_blocked_home_keeps_pending_job_without_farm_or_home_spam(self):
+        l=load('bot.index=9');l.execute("""
+        for _,t in pairs(homeWorld.tiles)do t.fg=8772 end
+        homeWorld:getTile(6,3).fg=6
+        inventory={[8622]=1};actions={}
+        assert(not api.pnb()and current==homeWorld)
+        for i=1,3 do assert(not api.pass()and current==homeWorld)end
+        local homes=0
+        for _,a in ipairs(actions)do
+         if a[1]=='say'and a[2]=='/home'then homes=homes+1 end
+         assert(not(a[1]=='warp'and a[2]=='FARM'),'blocked PNB must not bounce to farm')
+        end
+        assert(homes==1)
+        for _,t in pairs(homeWorld.tiles)do t.fg=t.y==8 and 8 or 0 end
+        homeWorld:getTile(6,3).fg=6;homeWorld:getTile(6,4).fg=8772
+        assert(api.pnb()and current==farm and inventory[8622]==0)
+        """)
+    def test_bot_nine_recovers_native_farm_respawn_before_home_pnb(self):
+        l=load('bot.index=9');l.execute("""
+        homeWorld:getTile(6,3).fg=6;homeWorld:getTile(6,4).fg=8772
+        assert(api.selectPNBStand())
+        inventory={[8622]=1};bot.status=26;current={name='EXIT'};recover=clock+.3;recoveryWorld='FARM'
+        assert(api.pnb()and current==farm and inventory[8622]==0)
+        assert(homeWorld:getTile(6,3).fg==6)
+        """)
+    def test_home_collects_crop_outputs_outside_previous_five_target_cells(self):
+        l=load('bot.index=9');l.execute("""
+        local listen,collect=listenEvents,bot.collectObject;local native=false
+        function listenEvents(n)native=true;listen(n);native=false end
+        function bot:collectObject(oid,range)if native and current==homeWorld then return end;return collect(self,oid,range)end
+        inventory={[8623]=10};object(homeWorld,8623,20,12,3)
+        assert(api.pnb()and current==farm and inventory[8623]==30)
+        for _,o in pairs(homeWorld.objects)do assert(o.id~=8623)end
+        """)
 if __name__=='__main__':unittest.main()
