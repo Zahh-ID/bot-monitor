@@ -12,7 +12,7 @@ def load(extra=''):
      seed_storage={world='STORE',door='COKZAHH',start_x=1,end_x=98,start_y=4,min_y=1},
      seed_storages={},pack_storage={world='PACK',door='COKZAHH',start_x=1,end_x=98,start_y=4,min_y=1},
      seed_store_at=180,seed_store_batch=100,seed_reserve=80,cutting_store_at=200,collect_range=10,
-     roots={enabled=true,max_hits=4,hit_sync_ms=150}}
+     purchases={enabled=false},roots={enabled=true,max_hits=4,hit_sync_ms=150}}
     remote={allow=true,authorized=false,begin=0,remoteConfig={settings={roots={enabled=true}}}}
     function remote:initialConfig()return cfg end
     function remote:advance(ms)end
@@ -46,4 +46,42 @@ class ManagedRotationTests(unittest.TestCase):
         l=load();l.execute("local t=clock;api.service(2,2,2);assert(rootHits==2 and clock-t>=.3)")
     def test_root_disabled_does_not_block_next_farm_forever(self):
         l=load();l.execute("remote.remoteConfig.settings.roots.enabled=false;farm:getTile(2,3).fg=8626;farm:getTile(2,2).fg=0;local p,n=api.scan();for _,v in ipairs(p)do assert(not(v.x==2 and v.y==2))end")
+    def test_empty_stock_does_not_pin_an_empty_farm(self):
+        l=load();l.execute("""
+        inventory={}
+        for _,t in pairs(farm.tiles)do
+         if t.fg==8623 then t.fg=0 elseif t.fg==8624 or t.fg==8626 then t.fg=8772 end
+        end
+        assert(api.pass(),'no seeds and no stock should finish this visit')
+        assert(current==farm)
+        """)
+    def test_refill_rechecks_stock_on_next_visit(self):
+        l=load();l.execute("""
+        inventory[8623]=0
+        assert(api.fetch()==false and current==farm)
+        api.initialize()
+        object(storage,8623,80,2,4)
+        assert(api.fetch()==true and inventory[8623]==80)
+        """)
+    def test_empty_stock_preserves_pnb_seed_recovery(self):
+        l=load();l.execute("""
+        inventory={[8622]=1}
+        for _,t in pairs(farm.tiles)do
+         if t.fg==8623 then t.fg=0 elseif t.fg==8624 or t.fg==8626 then t.fg=8772 end
+        end
+        assert(not api.pass())
+        assert(inventory[8622]==0 and inventory[8623]>0)
+        assert(api.pass()and farm:getTile(2,2).fg==8623)
+        """)
+    def test_floating_harvest_blocks_are_pnbd_before_empty_farm_skip(self):
+        l=load();l.execute("""
+        inventory={}
+        for _,t in pairs(farm.tiles)do
+         if t.fg==8623 then t.fg=0 elseif t.fg==8624 or t.fg==8626 then t.fg=8772 end
+        end
+        object(farm,8622,1,12,2)
+        assert(not api.pass(),'recoverable blocks must produce seeds before skip')
+        assert(inventory[8622]==0 and inventory[8623]>0)
+        assert(api.pass()and farm:getTile(2,2).fg==8623)
+        """)
 if __name__=='__main__':unittest.main()

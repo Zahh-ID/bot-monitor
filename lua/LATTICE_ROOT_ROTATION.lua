@@ -48,7 +48,7 @@ local supported={
  ["Bountiful Flowering Garland"]="intermediate",
 }
 local FARM,FARM_DOOR,position,stand,currentFarmIndex,botIndex
-local visitQueue,visitFilling
+local visitQueue,visitFilling,seedStockEmpty
 local elapsed=0
 local expected,synced,warpAt=nil,nil,-10000
 local treePairs={}
@@ -405,17 +405,38 @@ local function storeProfits(returnToWork)
  end
  if returnToWork then returnToWork()else farm()end
 end
+local function collectFarmItem(id)
+ farm()
+ for _,o in pairs(bot:getWorld():getObjects())do
+  if o.id==id and count(id)<200 then
+   local x,y=objectTile(o)
+   if approach(x,y)then
+    farm();guard()
+    local dx,dy=o.x/32-bot.x,o.y/32-bot.y
+    if dx*dx+dy*dy<=100 then bot:collectObject(o.oid,10);delay("collect")end
+   end
+  end
+ end
+end
 local function fetchSeeds()
- if count(SEED)>0 then return end
+ if count(SEED)>0 then seedStockEmpty=false;return true end
+ if seedStockEmpty then return false end
+ -- Recover this crop's floating seeds before checking external stock.
+ collectFarmItem(SEED)
+ if count(SEED)>0 then return true end
  if REMOTE then REMOTE:releaseRoot();REMOTE:setPhase("taking_seed")end
  bot.auto_collect=false
  enter(seedStorage.world,seedStorage.door)
  buyGrowSpray()
  while count(SEED)==0 do
   guard();bot.auto_collect=false
+  enter(seedStorage.world,seedStorage.door)
   local stacks={}
   for _,o in pairs(bot:getWorld():getObjects())do if o.id==SEED then stacks[#stacks+1]=o end end
-  if #stacks==0 then note("Waiting for seed "..SEED.." in seed storage");pause(1000)
+  if #stacks==0 then
+   seedStockEmpty=true
+   log("Seed storage empty for "..SEED.."; finish available farm work, then next farm")
+   farm();return false
   elseif not bot:getInventory():canCollect(SEED)then
    note("Seed refill waits for inventory space: "..SEED);pause(1000)
   else
@@ -435,7 +456,7 @@ local function fetchSeeds()
   end
  end
  log("Seed refill complete: "..SEED.." carried="..count(SEED))
- farm()
+ seedStockEmpty=false;farm();return true
 end
 
 local function close(x,y)return math.max(math.abs(bot.x-x),math.abs(bot.y-y))<=2 end
@@ -501,7 +522,7 @@ local function plotService(x,y,anchor,plantOnly)
     if not walk(anchor,y)then return false end
    end
    if count(SEED)==0 then
-    fetchSeeds()
+    if not fetchSeeds()then return false end
     if not walk(anchor,y)then return false end
    end
    farm();t,s=tile(x,y),tile(x,y+1)
@@ -782,7 +803,7 @@ local function parseFarm(entry)
 end
 
 local function initialize(farmIndex)
- visitQueue=nil;visitFilling=nil
+ visitQueue=nil;visitFilling=nil;seedStockEmpty=false
  local index=bot.index
  if type(index)~="number"then for i,b in ipairs(getBots())do if b==bot or b.name==bot.name then index=i;break end end end
  assert(type(index)=="number"and index>=CONFIG.start_index,"Bot index unavailable/unassigned")
@@ -835,7 +856,10 @@ local function fillEmptyPlots()
   end
  end
  local _,remaining=scanPlots()
- if remaining>0 then note("Plant-first phase: "..remaining.." empty plots still pending");return false end
+ if remaining>0 then
+  if seedStockEmpty and count(SEED)==0 then return true end
+  note("Plant-first phase: "..remaining.." empty plots still pending");return false
+ end
  log("Plant-first phase complete: "..FARM)
  return true
 end
@@ -872,20 +896,32 @@ local function farmPass()
    if count(CUTTING)>=CONFIG.cutting_store_at then storeProfits()end
   end
  end
+ local floatingBlocks=false
+ for _,o in pairs(bot:getWorld():getObjects())do if o.id==BLOCK then floatingBlocks=true;break end end
+ if floatingBlocks then collectFarmItem(BLOCK)end
  if (count(BLOCK)>0 or pnbPending)and not pnb()then return false end
+ -- A solid crop PNBs at home; collect farm drops before that trip, not there.
+ for _,o in pairs(bot:getWorld():getObjects())do
+  if o.id==BLOCK then note("Harvested blocks still pending collection; revisit before leaving farm");return false end
+ end
+ if count(SEED)>0 then seedStockEmpty=false end
  storeProfits()
  if count(BLOCK)>0 then return false end
  for _,p in ipairs(visitQueue)do
   if not p.done then
-   if plotPending(p)then return false end
+   if plotPending(p)then
+    local t,s=tile(p.x,p.y),tile(p.x,p.y+1)
+    if not(seedStockEmpty and count(SEED)==0 and t.fg==0 and s.fg~=MATURE)then return false end
+   end
    p.done=true
   end
  end
+ if seedStockEmpty and count(SEED)==0 then log("Skipping unplanted plots in "..FARM..": inventory and seed storage empty; recheck next rotation")end
  return true
 end
 
 local function nextFarm()
- visitQueue=nil;visitFilling=nil
+ visitQueue=nil;visitFilling=nil;seedStockEmpty=false
  local previous=FARM
  local nextConfig,nextIndex=CONFIG,currentFarmIndex%#CONFIG.farms+1
  if REMOTE then
