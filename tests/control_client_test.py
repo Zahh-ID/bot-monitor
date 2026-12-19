@@ -5,7 +5,7 @@ import unittest
 from lupa import LuaRuntime
 ROOT=Path(__file__).resolve().parents[1]
 SETUP=r"""
-os=nil;BotStatus={online=1};clock=0;requests={};logs={}
+os=nil;BotStatus={online=1};Method={get=0,post=1};clock=0;requests={};logs={}
 bot={index=1,name='tester',status=1,x=4,y=3,gem_count=0,proxy='unchanged-socks'}
 function getBot()return bot end
 function bot:getWorld()return{name='TEST'}end
@@ -23,10 +23,11 @@ function response(action,payload)
 end
 HttpClient={new=function()
  local h={}
+ function h:setMethod(method)assert(method==Method.post,'native method enum required');self.method=method;self.methodSet=true end
  function h:setProxy()error('must never alter HTTP proxy')end
  function h:removeProxy()error('must never remove proxy')end
  function h:request()
-  assert(self.method=='POST'and self.url=='http://localhost:3200/api/worker')
+  assert(self.methodSet and self.method==Method.post and self.url=='http://localhost:3200/api/worker')
   assert(self.headers.Authorization=='Bearer test-token')
   local p=JSON.decode(self.content);assert(p.protocol=='bountiful-root-rotation/v1');requests[#requests+1]=p
   if server.fail then return{error=1,status=0,body=''}end

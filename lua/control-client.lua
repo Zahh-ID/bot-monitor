@@ -10,6 +10,7 @@ return function(options)
  if type(self.index)~='number'and type(getBots)=='function'then for i,b in ipairs(getBots())do if b==bot or b.name==bot.name then self.index=i;break end end end
  assert(type(self.index)=='number','Bot index unavailable')
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
+ assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
  local function log(s)bot:getLog():append('[RootControl] '..s)end
  function self:advance(ms)self.elapsed=self.elapsed+math.max(1,ms)end
@@ -19,7 +20,7 @@ return function(options)
   for k,v in pairs(extra or {})do payload[k]=v end
   local http=HttpClient.new()
   http.url=options.url:gsub('/$','')..'/api/worker'
-  http.method='POST';http.headers={['Content-Type']='application/json',['Authorization']='Bearer '..options.token};http.content=JSON.encode(payload)
+  http:setMethod(Method.post);http.headers={['Content-Type']='application/json',['Authorization']='Bearer '..options.token};http.content=JSON.encode(payload)
   local ok,r=pcall(function()return http:request()end)
   if not ok or not r or(r.error and r.error~=0)then self.healthy=false;return nil,'native HTTP transport failed',0 end
   local decoded,data=pcall(JSON.decode,r.body or '')
