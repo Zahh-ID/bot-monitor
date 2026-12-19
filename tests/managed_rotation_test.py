@@ -220,4 +220,20 @@ class ManagedRotationTests(unittest.TestCase):
         bot.level=2
         assert(api.pass()and #order>0,'level guard must not cache a skipped crop forever')
         """)
+    def test_reconnect_already_at_known_home_resumes_without_home_spam(self):
+        l=load("cfg.pnb={full_collision_home=true,home_above_index=0,require_ground=true}");l.execute("""
+        assert(api.selectPNBStand()and current==homeWorld)
+        local n=0
+        function bot:say()n=n+1;error('already reconnected at known home')end
+        current={name='EXIT'};bot.status=26;recover=clock+.3;recoveryWorld='HOME'
+        assert(api.selectPNBStand()and current==homeWorld and n==0)
+        """)
+    def test_known_home_arrival_during_warp_cooldown_is_rechecked(self):
+        l=load("cfg.pnb={full_collision_home=true,home_above_index=0,require_ground=true}");l.execute("""
+        assert(api.selectPNBStand())
+        api.farm();assert(current==farm)
+        recover=clock+3;recoveryWorld='HOME'
+        function bot:say()error('home arrived during cooldown; no new command needed')end
+        assert(api.selectPNBStand()and current==homeWorld)
+        """)
 if __name__=='__main__':unittest.main()

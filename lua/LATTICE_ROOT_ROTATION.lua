@@ -599,13 +599,19 @@ end
 local function home()
  if REMOTE then REMOTE:releaseRoot()end
  if homeWorld==FARM then homeWorld=nil;homeStand=nil end
- if homeWorld and present(homeWorld)then
-  -- Home entry accepts the main/white door: it has no door-ID requirement.
-  enter(homeWorld,"");collectOn();return
+ local function resumeKnownHome()
+  if homeWorld and present(homeWorld)then
+   -- Reconnect may finish at home, including its white door. Restore this
+   -- destination before movement guards can restore a stale farm destination.
+   enter(homeWorld,"");collectOn();return true
+  end
+  return false
  end
  bot.auto_collect=false
  waitOnline()
+ if resumeKnownHome()then return end
  while elapsed-warpAt<math.max(10000,native("warp"))do waitOnline();pause(100)end
+ if resumeKnownHome()then return end
  -- A loaded origin/farm is not a /home response. Wait for the transition;
  -- retry only after five seconds and a loaded online world, never during EXIT.
  local origin=name()
@@ -615,7 +621,7 @@ local function home()
  while true do
   waitOnline()
   local n=name()
-  if n~=""and n~="EXIT"and n~=FARM and n~=origin and loaded(n)then
+  if n~=""and n~="EXIT"and n~=FARM and(n~=origin or n==homeWorld)and loaded(n)then
    if candidate~=n then candidate=n;stableAt=elapsed end
    if elapsed-stableAt>=2000 then
     if homeWorld~=n then homeStand=nil end
