@@ -574,6 +574,7 @@ local function collectOn()
 end
 local function home()
  if REMOTE then REMOTE:releaseRoot()end
+ if homeWorld==FARM then homeWorld=nil;homeStand=nil end
  if homeWorld and present(homeWorld)then
   -- Home entry accepts the main/white door: it has no door-ID requirement.
   enter(homeWorld,"");collectOn();return
@@ -581,24 +582,32 @@ local function home()
  bot.auto_collect=false
  waitOnline()
  while elapsed-warpAt<math.max(10000,native("warp"))do waitOnline();pause(100)end
- -- Exactly one /home per trip. Loading/EXIT/reconnect must never resend it.
+ -- A loaded origin/farm is not a /home response. Wait for the transition;
+ -- retry only after five seconds and a loaded online world, never during EXIT.
+ local origin=name()
  expected=nil;synced=nil
  bot:say("/home");warpAt=elapsed
  local candidate,stableAt
  while true do
   waitOnline()
   local n=name()
-  if n~=""and n~="EXIT"and loaded(n)then
+  if n~=""and n~="EXIT"and n~=FARM and n~=origin and loaded(n)then
    if candidate~=n then candidate=n;stableAt=elapsed end
    if elapsed-stableAt>=2000 then
-    -- Accept a loaded home even at fg=6, or if /home returns to the same world.
     if homeWorld~=n then homeStand=nil end
     homeWorld=n;expected={world=n,door=""};synced=n
     log("Home ready: "..n);collectOn();return
    end
   else
    candidate=nil;stableAt=nil
-   note("Waiting for /home world state; request already sent")
+   note("Waiting for /home destination; farm/origin is not home")
+   if loaded(n)and elapsed-warpAt>=5000 then
+    guard() -- online/command guards, with no farm-return destination set
+    if online()and loaded(name())then
+     bot:say("/home");warpAt=elapsed
+     log("Home transition pending; /home retry after 5 seconds")
+    end
+   end
   end
   pause(100)
  end

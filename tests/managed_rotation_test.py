@@ -157,4 +157,26 @@ class ManagedRotationTests(unittest.TestCase):
         end
         assert(seedDrops==1)
         """)
+    def test_home_retries_without_accepting_loaded_farm(self):
+        l=load("cfg.pnb={full_collision_home=true,home_above_index=0,require_ground=true}");l.execute("""
+        local n,first=0,nil
+        function bot:say(text)
+         assert(text=='/home'and self.status==1);n=n+1
+         if n==1 then first=clock else
+          assert(clock-first>=4.999 and clock-first<5.2)
+          current=homeWorld;self.x=6;self.y=3
+         end
+        end
+        assert(api.selectPNBStand()and current==homeWorld and n==2)
+        for _,s in ipairs(logs)do assert(not s:find('Home ready: FARM',1,true))end
+        """)
+    def test_slow_home_transition_is_not_misidentified_as_farm(self):
+        l=load("cfg.pnb={full_collision_home=true,home_above_index=0,require_ground=true}");l.execute("""
+        local n=0
+        function bot:say(text)
+         assert(text=='/home');n=n+1;recover=clock+4;recoveryWorld='HOME'
+        end
+        assert(api.selectPNBStand()and current==homeWorld and n==1)
+        for _,s in ipairs(logs)do assert(not s:find('Home ready: FARM',1,true))end
+        """)
 if __name__=='__main__':unittest.main()
