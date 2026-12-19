@@ -974,7 +974,7 @@ local function farmPass()
   if(count(BLOCK)>0 or pnbPending)and not pnb()then return false end
   return true
  end
- if count(BLOCK)>=pnbLimit()or(count(SEED)==0 and count(BLOCK)>0)then
+ if count(BLOCK)>=pnbLimit()then
   REMOTE:releaseWork();pnb();return false
  end
  if not visitQueue then visitQueue=scanPlots();log("Farm visit: "..FARM.."; candidate plots="..#visitQueue)end
@@ -992,9 +992,8 @@ local function farmPass()
   return planting,harvesting
  end
  local planting,harvesting=pendingLists()
- if not REMOTE.work and #planting>0 and count(SEED)==0 and not seedStockEmpty then
+ if not REMOTE.work and #planting>0 and count(SEED)==0 and count(BLOCK)==0 and not seedStockEmpty then
   fetchSeeds();farm()
-  if count(BLOCK)>0 and count(SEED)==0 then REMOTE:releaseWork();pnb();return false end
   planting,harvesting=pendingLists()
  end
  local kind,candidates
@@ -1004,12 +1003,11 @@ local function farmPass()
   local _,selected=parseFarm(CONFIG.farms[currentFarmIndex])
   REMOTE:reserveWork(FARM,selected,kind,candidates,count(SEED),count(BLOCK))
  end
- local hadWork=REMOTE.work~=nil
  if REMOTE.work then
   local owned=REMOTE.work.tiles
   for _,p in ipairs(owned)do
    if not REMOTE.work then break end
-   if count(BLOCK)>=pnbLimit()or(count(SEED)==0 and count(BLOCK)>0)then break end
+   if count(BLOCK)>=pnbLimit()then break end
    if REMOTE:authorizeTile(FARM,p.x,p.y,"move")then
     local left=math.floor(p.x/5)*5
     local anchor=math.floor((left+math.min(bot:getWorld().x-1,left+4))/2)
@@ -1029,10 +1027,10 @@ local function farmPass()
   REMOTE:releaseWork()
  end
  planting,harvesting=pendingLists()
- if count(BLOCK)>=pnbLimit()or(count(SEED)==0 and count(BLOCK)>0)or pnbPending then REMOTE:releaseWork();pnb();return false end
+ if count(BLOCK)>=pnbLimit()or pnbPending then REMOTE:releaseWork();pnb();return false end
  if #harvesting>0 or(#planting>0 and count(SEED)>0)then
-  -- Continue useful batches below threshold; PNB small holdings if all work was reserved by peers.
-  if not hadWork and count(BLOCK)>0 then REMOTE:releaseWork();pnb();return false end
+  -- Empty seed stock does not end a harvest batch. Keep harvesting ready
+  -- work up to the block threshold, including across reservation batches.
   REMOTE:setPhase("waiting_claim");pause(500);return false
  end
  collectFarmItem(BLOCK)

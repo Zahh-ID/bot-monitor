@@ -85,6 +85,57 @@ class DraftRotationTests(unittest.TestCase):
         assert(remote.leases[1].kind=='plant'and remote.leases[1].seeds==200)
         for _,a in ipairs(actions)do assert(a[1]~='warp','reserved seed stock was needlessly returned to storage')end
         """)
+    def test_empty_seed_stock_harvests_to_threshold_or_ready_work_exhausted(self):
+        for trees, initial_blocks, expected in ((24, 0, 180), (24, 5, 185), (4, 0, 40)):
+            with self.subTest(trees=trees, initial_blocks=initial_blocks):
+                l=load()
+                l.globals().treeCount=trees
+                l.globals().initialBlocks=initial_blocks
+                l.execute("""
+                inventory={[8622]=initialBlocks};farm.objects={}
+                for _,t in pairs(farm.tiles)do if t.y<8 then t.fg=0 end end
+                local added=0
+                for _,y in ipairs({0,2})do for x=1,12 do
+                 if added<treeCount then
+                  farm:getTile(x,y).fg=8623;farm:getTile(x,y).ready=true
+                  farm:getTile(x,y+1).fg=8772;added=added+1
+                 end
+                end end
+                local hit=bot.hit;harvested=0
+                function bot:hit(x,y)
+                 local isTree=current==farm and current:getTile(x,y).fg==8623
+                 local result=hit(self,x,y)
+                 if isTree then
+                  harvested=harvested+1
+                  -- A valid harvest need not yield any seed. Storage is empty too.
+                  for k,o in pairs(farm.objects)do
+                   if o.id==8623 then farm.objects[k]=nil
+                   elseif o.id==8622 then o.count=10 end
+                  end
+                 end
+                 return result
+                end
+                local place=bot.place
+                function bot:place(x,y,id)
+                 if id==8622 then
+                  firstPNB=inventory[8622];assert(not remote.work)
+                  error('FIRST_PNB')
+                 end
+                 return place(self,x,y,id)
+                end
+                for i=1,30 do
+                 local ok,err=pcall(api.pass)
+                 if not ok then assert(tostring(err):find('FIRST_PNB',1,true),err);break end
+                end
+                """)
+                self.assertEqual(l.globals().firstPNB, expected)
+                self.assertEqual(l.globals().harvested, min(trees,18))
+    def test_peer_reserved_ready_work_does_not_force_small_pnb(self):
+        l=load();l.execute("""
+        inventory={[8622]=3};remote.deny=true;actions={}
+        assert(not api.pass()and remote.phase=='waiting_claim')
+        for _,a in ipairs(actions)do assert(a[1]~='say'and a[1]~='warp','small holdings triggered a PNB trip')end
+        """)
     def test_block_threshold_interrupts_batch_and_releases_before_pnb(self):
         l=load();l.execute("""
         inventory={[8622]=179,[8623]=80};local first
