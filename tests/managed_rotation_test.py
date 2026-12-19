@@ -55,6 +55,18 @@ class ManagedRotationTests(unittest.TestCase):
         assert(api.pass(),'no seeds and no stock should finish this visit')
         assert(current==farm)
         """)
+    def test_no_path_to_empty_plot_without_seed_stock(self):
+        l=load();l.execute("""
+        inventory={};farm:getTile(3,3).fg=8772
+        assert(api.fetch()==false)
+        local paths=0
+        function bot:findPath()paths=paths+1;error('empty plot must not be visited without seeds')end
+        assert(api.service(3,2,3,true)==false)
+        assert(api.service(3,2,3)==false and paths==0)
+        inventory[8623]=1
+        local ok=pcall(function()api.service(3,2,3,true)end)
+        assert(not ok and paths==1,'seed arrival should make planting movement eligible again')
+        """)
     def test_refill_rechecks_stock_on_next_visit(self):
         l=load();l.execute("""
         inventory[8623]=0

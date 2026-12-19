@@ -505,6 +505,15 @@ local function plotService(x,y,anchor,plantOnly)
  if not t or not support(s)or(t.fg~=0 and t.fg~=SEED)then return false end
  if plantOnly and t.fg==SEED then return true end
  if t.fg==SEED and not ready(t)then return false end
+ -- Empty planting-only work needs seeds before movement. A mature root is
+ -- still real harvest work and may be approached without planting stock.
+ if t.fg==0 and s.fg~=MATURE and count(SEED)==0 then
+  if not fetchSeeds()then return false end
+  farm();t,s=tile(x,y),tile(x,y+1)
+  if not t or not support(s)or(t.fg~=0 and t.fg~=SEED)then return false end
+  if plantOnly and t.fg==SEED then return true end
+  if t.fg==SEED and not ready(t)then return false end
+ end
  if not walk(anchor,y)then return false end
  while true do
   farm();t,s=tile(x,y),tile(x,y+1)
