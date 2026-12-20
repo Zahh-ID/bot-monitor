@@ -63,6 +63,24 @@ def load(index=1,before_entry=''):
     return l
 
 class IntegrationTests(unittest.TestCase):
+    def test_native_tile_collections_complete_startup_harvest_and_home_pnb(self):
+        for index in (7,8):
+            with self.subTest(index=index):
+                l=load(index,"""
+                local farmTiles=nativeIterable(farm:getTiles())
+                local homeTiles=nativeIterable(homeWorld:getTiles())
+                assert(type(farmTiles)=='userdata'and type(homeTiles)=='userdata')
+                function farm:getTiles()return farmTiles end
+                function homeWorld:getTiles()return homeTiles end
+                local oldSleep=sleep;local started=clock
+                function sleep(ms)assert(clock-started<180,'native collection caused a wait loop');oldSleep(ms)end
+                """)
+                l.execute("""
+                local done=false
+                for i=1,40 do if api.pass()then done=true;break end;api.pause(500)end
+                assert(done and current==farm and inventory[8622]==0 and rootHits==4)
+                assert(farm:getTile(2,2).fg==8623 and farm:getTile(3,2).fg==8623)
+                """)
     def test_partial_farm_startup_reports_progress_and_honors_pause_without_warp_storm(self):
         l=load(8,"""
         local warp,oldSleep,tiles=bot.warp,sleep,farm.getTiles;farmWarps=0;farmReadyAt=math.huge

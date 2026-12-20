@@ -81,13 +81,17 @@ local function loaded(n)
  local w=bot:getWorld()
  if not w.x or not w.y or w.x<=0 or w.y<=0 or not tile(bot.x,bot.y)then return false,"world dimensions/position pending" end
  local tiles=w:getTiles()
- if type(tiles)~="table"then return false,"tile table pending" end
+ if tiles==nil then return false,"tile data pending (nil)" end
+ -- Match FERTILE_ROTATION: native collections may be userdata with __pairs.
+ -- Check iteration support, never require type(getTiles()) == "table".
+ local iterable,iterator,state,first=pcall(pairs,tiles)
+ if not iterable then return false,"tile data not iterable ("..type(tiles)..")" end
  local function mapped(t,x,y)
   local kind=type(t)
   return(kind=="userdata"or kind=="table")and t.x==x and t.y==y and type(t.fg)=="number"and type(t.bg)=="number"
  end
  local seen,total={},0
- for _,t in pairs(tiles)do
+ for _,t in iterator,state,first do
   local kind=type(t)
   if kind=="userdata"or kind=="table"then
    local x,y=t.x,t.y
@@ -739,7 +743,7 @@ local function home()
     if online()and current~=""and current~="EXIT"then
      local w=bot:getWorld();local total=0
      local tiles=w:getTiles()
-     if type(tiles)=="table"then for _ in pairs(tiles)do total=total+1 end end
+     if tiles~=nil then pcall(function()for _ in pairs(tiles)do total=total+1 end end)end
      local mapSize=(w.x or 0)*(w.y or 0)
      if online()and name()==current then
       bot:say("/home");warpAt=elapsed

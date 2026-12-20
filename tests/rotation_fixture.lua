@@ -221,3 +221,15 @@ function simulateMissingMapCoordinate(w,isReady)
   return getTile(self,x,y)
  end
 end
+
+-- Lucifer can expose an iterable native collection as userdata, not a Lua table.
+-- Light userdata plus __pairs exercises that runtime contract without any I/O.
+local nativeValues,nativeRefs={},{}
+function nativeIterable(values)
+ local backing=values
+ local function ref()return backing end
+ local proxy=debug.upvalueid(ref,1)
+ nativeRefs[#nativeRefs+1]=ref;nativeValues[proxy]=values
+ debug.setmetatable(proxy,{__pairs=function(self)return pairs(nativeValues[self])end})
+ return proxy
+end

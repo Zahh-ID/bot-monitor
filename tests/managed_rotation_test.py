@@ -39,6 +39,20 @@ def load(extra=''):
     l.execute('api.initialize();api.farm()')
     return l
 class ManagedRotationTests(unittest.TestCase):
+    def test_native_userdata_tile_collection_is_accepted_for_startup_and_home(self):
+        l=load("""
+        local tiles=farm.getTiles
+        local native=nativeIterable(tiles(farm));assert(type(native)=='userdata')
+        function farm:getTiles()return native end
+        local oldSleep=sleep
+        function sleep(ms)assert(clock<40,'native iterable rejected as a pending table');oldSleep(ms)end
+        """)
+        l.execute("""
+        local tiles=homeWorld.getTiles
+        local native=nativeIterable(tiles(homeWorld));assert(type(native)=='userdata')
+        function homeWorld:getTiles()return native end
+        assert(api.selectPNBStand()and current==homeWorld)
+        """)
     def test_startup_does_not_reset_partial_farm_map_by_rewarping(self):
         l=load("""
         local warp,tiles,getTile,oldSleep=bot.warp,farm.getTiles,farm.getTile,sleep
