@@ -199,6 +199,22 @@ class ManagedRotationTests(unittest.TestCase):
         end
         assert(api.selectPNBStand()and current==homeWorld and n==2)
         """)
+    def test_home_does_not_accept_other_farms_or_storage_as_destination(self):
+        for wrong in ('OTHERFARM','STORE','PACK','OTHERSEEDS'):
+            with self.subTest(wrong=wrong):
+                l=load("cfg.farms[2]='OTHERFARM|COKZAHH|8623';cfg.seed_storages[8695]={world='OTHERSEEDS',door='COKZAHH'}")
+                l.globals().wrongDestination=wrong
+                l.execute("""
+                worlds.OTHERFARM=makeWorld('OTHERFARM');worlds.OTHERSEEDS=makeWorld('OTHERSEEDS')
+                local commands,first=0,nil
+                function bot:say(text)
+                 assert(text=='/home'and self.status==1);commands=commands+1
+                 if commands==1 then first=clock;current=worlds[wrongDestination]
+                 else assert(clock-first>=4.999);current=homeWorld end
+                 self.x=6;self.y=3
+                end
+                assert(api.selectPNBStand()and current==homeWorld and commands==2,'accepted a farm/storage as home')
+                """)
     def test_incomplete_home_map_is_retried_before_pnb(self):
         l=load();l.execute("""
         local tiles=homeWorld.getTiles;local n,first=0,nil
@@ -215,6 +231,23 @@ class ManagedRotationTests(unittest.TestCase):
         end
         assert(api.selectPNBStand()and current==homeWorld and n==2)
         """)
+    def test_missing_map_table_during_transition_keeps_retrying(self):
+        for location in ('FARM','HOME'):
+            with self.subTest(location=location):
+                l=load();l.globals().missingMapAt=location
+                l.execute("""
+                local n,first=0,nil;local target=worlds[missingMapAt];local tiles=target.getTiles
+                function target:getTiles()if n==1 then return nil end;return tiles(self)end
+                function bot:say(text)
+                 assert(text=='/home'and self.status==1);n=n+1
+                 if n==1 then first=clock;current=worlds[missingMapAt]
+                 else assert(clock-first>=4.999);current=homeWorld end
+                 self.x=6;self.y=3
+                end
+                local oldSleep=sleep
+                function sleep(ms)assert(not first or clock-first<12,'nil map prevented retry');oldSleep(ms)end
+                assert(api.selectPNBStand()and current==homeWorld and n==2)
+                """)
     def test_slow_home_transition_is_not_misidentified_as_farm(self):
         l=load("cfg.pnb={full_collision_home=true,home_above_index=0,require_ground=true}");l.execute("""
         local n=0
@@ -224,6 +257,20 @@ class ManagedRotationTests(unittest.TestCase):
         assert(api.selectPNBStand()and current==homeWorld and n==1)
         for _,s in ipairs(logs)do assert(not s:find('Home ready: FARM',1,true))end
         """)
+    def test_first_home_command_waits_for_online_exit_initialization(self):
+        for initial in ('exit','missing'):
+            with self.subTest(initial=initial):
+                l=load();l.globals().initialWorld=initial
+                l.execute("""
+                api.pause(10000) -- no recent-warp cooldown to hide the initial EXIT
+                if initialWorld=='exit'then current={name='EXIT'}else current=nil end
+                bot.status=1;recover=clock+1;recoveryWorld='FARM';local commands=0
+                function bot:say(text)
+                 assert(text=='/home'and self.status==1 and current and current.name~='EXIT','command sent during native login initialization')
+                 commands=commands+1;current=homeWorld;self.x=6;self.y=3
+                end
+                assert(api.selectPNBStand()and current==homeWorld and commands==1)
+                """)
     def test_high_level_crop_skips_without_path_warp_or_pnb(self):
         l=load();l.execute("""
         bot.level=2;getInfo(8622).level=7;actions={};order={}
@@ -271,6 +318,15 @@ class ManagedRotationTests(unittest.TestCase):
         function bot:say()n=n+1;error('already reconnected at known home')end
         current={name='EXIT'};bot.status=26;recover=clock+.3;recoveryWorld='HOME'
         assert(api.selectPNBStand()and current==homeWorld and n==0)
+        """)
+    def test_repeated_pnb_checks_do_not_rebuild_full_home_tile_table(self):
+        l=load();l.execute("""
+        assert(api.selectPNBStand())
+        local tiles=homeWorld.getTiles;local scans=0
+        function homeWorld:getTiles()scans=scans+1;return tiles(self)end
+        function bot:say()error('known synchronized home should not send /home')end
+        for i=1,40 do assert(api.selectPNBStand()and current==homeWorld)end
+        assert(scans==0,'every PNB guard rebuilt the entire world tile table')
         """)
     def test_known_home_arrival_during_warp_cooldown_is_rechecked(self):
         l=load("cfg.pnb={full_collision_home=true,home_above_index=0,require_ground=true}");l.execute("""

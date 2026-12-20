@@ -1,4 +1,4 @@
-import{test}from'node:test';import assert from'node:assert/strict';import{defaults,validateConfig,effective,merge}from'../lib/config.mjs';
+import{test}from'node:test';import assert from'node:assert/strict';import{defaults,validateConfig,effective,merge,PHASES}from'../lib/config.mjs';
 test('nine supported crops; current ordered visits and seed mappings preserved',()=>{const c=validateConfig(defaults());assert.equal(c.farms.length,8);assert.equal(c.bots.length,14);assert.equal(c.settings.seed_storages[8677].world,'ZAHHBAMBOO');assert.equal(c.settings.purchases.stop_gems,200)});
 test('reorder, remove and add visits without changing other settings',()=>{const c=defaults();c.farms.reverse();c.farms.pop();assert.equal(validateConfig(c).farms[0].world,'LMOJN')});
 test('intermediate enabled farms require their own seed destination',()=>{const c=defaults();c.farms.push({id:'monk',world:'TEST',door:'ID',item_id:8700,enabled:true});assert.throws(()=>validateConfig(c),/Seed storage missing/);c.settings.seed_storages[8701]={...c.settings.pack_storage};assert.doesNotThrow(()=>validateConfig(c))});
@@ -11,3 +11,5 @@ test('per-bot overrides can add a supported intermediate seed destination',()=>{
 
 test('existing configurations gain reservation defaults without losing destinations',()=>{const old=defaults();delete old.settings.work;const checked=validateConfig(old);assert.equal(checked.settings.work.max_tiles,200);assert.equal(effective(old,1).settings.work.pnb_blocks,180);assert.equal(checked.settings.seed_storages[8677].world,'ZAHHBAMBOO')});
 test('per-bot reservation overrides are validated and merged',()=>{const c=defaults();c.bots[0].overrides={work:{max_tiles:160,pnb_blocks:175}};validateConfig(c);const e=effective(c,1);assert.equal(e.settings.work.max_tiles,160);assert.equal(e.settings.work.lease_ms,30000);c.bots[0].overrides.work.max_tiles=201;assert.throws(()=>validateConfig(c));c.bots[0].overrides.work={lease_ms:10000,renew_ms:8000};assert.throws(()=>validateConfig(c))});
+
+test('Lua transition phases are retained by monitor reports',async()=>{const{readFile}=await import('node:fs/promises');const source=await readFile(new URL('../lua/LATTICE_ROOT_ROTATION.lua',import.meta.url),'utf8');for(const[,phase]of source.matchAll(/setPhase\("([^"]+)"/g))assert.ok(PHASES.includes(phase),'monitor drops Lua phase '+phase);});

@@ -61,6 +61,56 @@ def load(index=1):
     return l
 
 class IntegrationTests(unittest.TestCase):
+    def test_home_transition_fault_matrix(self):
+        for index in (1,8,9,14):
+            for scenario in ('direct','ignored','slow_exit','online_exit','partial_home','reconnect','paused','api_failure','no_path'):
+                with self.subTest(index=index, scenario=scenario):
+                    l=load(index);l.globals().scenario=scenario
+                    l.execute("""
+                    inventory={[8622]=1,[8623]=10};local started=clock
+                    local commands,unpauseAt=0,nil
+                    local homeTiles,oldSleep,path=homeWorld.getTiles,sleep,bot.getPath
+                    function homeWorld:getTiles()
+                     if (scenario=='partial_home'or scenario=='reconnect')and commands<2 then return{homeTiles(self)[1]}end
+                     return homeTiles(self)
+                    end
+                    function sleep(ms)
+                     assert(clock-started<120,'home transition stalled: '..scenario)
+                     if unpauseAt and clock>=unpauseAt then server.mode='running';unpauseAt=nil end
+                     oldSleep(ms)
+                    end
+                    function bot:say(text)
+                     assert(text=='/home'and self.status==1 and ROTATION_REMOTE.mode=='running')
+                     commands=commands+1
+                     if commands==1 and(scenario=='ignored'or scenario=='paused'or scenario=='api_failure')then
+                      if scenario=='paused'then
+                       server.mode='paused';ROTATION_REMOTE.mode='paused';unpauseAt=clock+12
+                      elseif scenario=='api_failure'then
+                       local factory=HttpClient.new;local failed=false
+                       function HttpClient.new()
+                        local h=factory();local request=h.request
+                        function h:request()if not failed then failed=true;return{error=1}end;return request(self)end
+                        return h
+                       end
+                      end
+                      return
+                     end
+                     if commands==1 and(scenario=='slow_exit'or scenario=='online_exit'or scenario=='reconnect')then
+                      current={name='EXIT'};self.status=scenario=='online_exit'and 1 or 26;recoveryWorld='HOME'
+                      recover=clock+(scenario=='reconnect'and .3 or 8);return
+                     end
+                     current=homeWorld;self.x=6;self.y=3
+                    end
+                    if scenario=='no_path'then
+                     function bot:getPath(x,y)if current==homeWorld then return{}end;return path(self,x,y)end
+                     assert(not api.pnb()and current==homeWorld and inventory[8622]==1)
+                     bot.getPath=path
+                    end
+                    assert(api.pnb()and current==farm and inventory[8622]==0)
+                    local needsRetry=scenario=='ignored'or scenario=='partial_home'or scenario=='reconnect'or scenario=='paused'or scenario=='api_failure'
+                    assert(commands==(needsRetry and 2 or 1),'unexpected home command count: '..commands)
+                    assert(#calls<35,'transition generated excessive HTTP requests')
+                    """)
     def test_shared_home_storage_recovery_cycle_for_twelve_workers(self):
         for index in range(1,13):
             with self.subTest(index=index):

@@ -80,7 +80,9 @@ local function loaded(n)
  if not present(n)then return false end
  local w=bot:getWorld()
  if not w.x or not w.y or w.x<=0 or w.y<=0 or not tile(bot.x,bot.y)then return false end
- local total=0;for _ in pairs(w:getTiles())do total=total+1 end
+ local tiles=w:getTiles()
+ if type(tiles)~="table"then return false end
+ local total=0;for _ in pairs(tiles)do total=total+1 end
  return total==w.x*w.y
 end
 local function enter(n,door)
@@ -620,6 +622,17 @@ local pnbPending=false
 local function collectOn()
  bot.collect_range=CONFIG.collect_range;bot.collect_all=true;bot.ignore_gems=CONFIG.ignore_gems==true;bot.auto_collect=true
 end
+local function homeForbidden(n)
+ if n==""or n=="EXIT"then return true end
+ for _,entry in ipairs(CONFIG.farms)do
+  local world=tostring(entry):match("^%s*([^|]+)")
+  if world and world:match("^%s*(.-)%s*$"):upper()==n then return true end
+ end
+ local function matches(destination)return destination and tostring(destination.world or ""):upper()==n end
+ if matches(CONFIG.seed_storage)or matches(CONFIG.pack_storage)then return true end
+ for _,destination in pairs(CONFIG.seed_storages or{})do if matches(destination)then return true end end
+ return false
+end
 local function home()
  -- Capture the departure before HTTP/reconnect/cooldown waits can finish a
  -- pending home transition. Otherwise an arrived home becomes its own origin
@@ -627,37 +640,57 @@ local function home()
  -- immediately before this call while a farm/storage destination remains set.
  local origin=expected and expected.world or name()
  if REMOTE then REMOTE:releaseRoot()end
- if homeWorld==FARM then homeWorld=nil;homeStand=nil end
+ if homeWorld and homeForbidden(homeWorld)then homeWorld=nil;homeStand=nil end
  local function resumeKnownHome()
-  if homeWorld and loaded(homeWorld)then
+  if homeWorld and present(homeWorld)then
+   -- Reuse a fully synchronized arrival while still checking the live world
+   -- and position. Every PNB tile/access check remains live; do not construct
+   -- a 6000-tile Lua table again before every individual place/punch.
+   local w=bot:getWorld()
+   local synchronized=synced==homeWorld and w.x and w.y and w.x>0 and w.y>0 and tile(bot.x,bot.y)
+   if not synchronized and not loaded(homeWorld)then return false end
    -- Reconnect may finish at home, including its white door. Restore this
    -- destination before movement guards can restore a stale farm destination.
-   enter(homeWorld,"");collectOn();return true
+   enter(homeWorld,"");collectOn();REMOTE:setPhase("pnb");return true
   end
   return false
  end
  bot.auto_collect=false
  waitOnline()
  if resumeKnownHome()then return end
+ REMOTE:setPhase("going_home")
  while elapsed-warpAt<math.max(10000,native("warp"))do waitOnline();pause(100)end
  if resumeKnownHome()then return end
+ -- Online status can precede native login's world initialization. The first
+ -- request needs the same non-EXIT and command-state guard as every retry.
+ while true do
+  waitOnline();REMOTE:checkpoint()
+  if resumeKnownHome()then return end
+  local current=name()
+  if online()and current~=""and current~="EXIT"then break end
+  note("Home entry waiting for native world initialization; current="..current)
+  pause(100)
+ end
  -- A farm is not a /home response. Retry the command after five seconds
  -- even if the current map is incomplete; map completeness gates PNB, not
  -- permission to resend a chat command. Never send during offline/EXIT.
  expected=nil;synced=nil
  bot:say("/home");warpAt=elapsed
+ log("/home request sent; departure="..origin)
  local candidate,stableAt
  while true do
   waitOnline()
   local n=name()
-  if n~=""and n~="EXIT"and n~=FARM and(n~=origin or n==homeWorld)and loaded(n)then
+  if not homeForbidden(n)and(n~=origin or n==homeWorld)and loaded(n)then
+   REMOTE:setPhase("home_sync")
    if candidate~=n then candidate=n;stableAt=elapsed end
    if elapsed-stableAt>=2000 then
     if homeWorld~=n then homeStand=nil end
     homeWorld=n;expected={world=n,door=""};synced=n
-    log("Home ready: "..n);collectOn();return
+    log("Home ready: "..n);collectOn();REMOTE:setPhase("pnb");return
    end
   else
+   REMOTE:setPhase("going_home")
    candidate=nil;stableAt=nil
    note("Waiting for /home destination; current="..n.."; departure="..origin.."; status="..tostring(bot.status))
    if online()and n~=""and n~="EXIT"and elapsed-warpAt>=5000 then
@@ -665,7 +698,8 @@ local function home()
     local current=name()
     if online()and current~=""and current~="EXIT"then
      local w=bot:getWorld();local total=0
-     for _ in pairs(w:getTiles())do total=total+1 end
+     local tiles=w:getTiles()
+     if type(tiles)=="table"then for _ in pairs(tiles)do total=total+1 end end
      local mapSize=(w.x or 0)*(w.y or 0)
      if online()and name()==current then
       bot:say("/home");warpAt=elapsed
