@@ -180,6 +180,41 @@ class ManagedRotationTests(unittest.TestCase):
         assert(api.selectPNBStand()and current==homeWorld and n==2)
         for _,s in ipairs(logs)do assert(not s:find('Home ready: FARM',1,true))end
         """)
+    def test_home_retry_does_not_require_complete_departure_map(self):
+        l=load();l.execute("""
+        local tiles=farm.getTiles
+        function farm:getTiles()return{tiles(self)[1]}end
+        local n,first=0,nil
+        function bot:say(text)
+         assert(text=='/home'and self.status==1);n=n+1
+         if n==1 then first=clock else
+          assert(clock-first>=4.999 and clock-first<5.2,'home retry interval='..tostring(clock-first))
+          current=homeWorld;self.x=6;self.y=3
+         end
+        end
+        local sleepBefore=sleep
+        function sleep(ms)
+         assert(not first or clock-first<12,'partial departure map blocked /home retry')
+         sleepBefore(ms)
+        end
+        assert(api.selectPNBStand()and current==homeWorld and n==2)
+        """)
+    def test_incomplete_home_map_is_retried_before_pnb(self):
+        l=load();l.execute("""
+        local tiles=homeWorld.getTiles;local n,first=0,nil
+        function homeWorld:getTiles()if n<2 then return{tiles(self)[1]}end;return tiles(self)end
+        function bot:say(text)
+         assert(text=='/home'and self.status==1);n=n+1
+         if n==1 then first=clock else assert(clock-first>=4.999)end
+         current=homeWorld;self.x=6;self.y=3
+        end
+        local sleepBefore=sleep
+        function sleep(ms)
+         assert(not first or clock-first<12,'incomplete home map blocked retry')
+         sleepBefore(ms)
+        end
+        assert(api.selectPNBStand()and current==homeWorld and n==2)
+        """)
     def test_slow_home_transition_is_not_misidentified_as_farm(self):
         l=load("cfg.pnb={full_collision_home=true,home_above_index=0,require_ground=true}");l.execute("""
         local n=0

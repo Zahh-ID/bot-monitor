@@ -629,7 +629,7 @@ local function home()
  if REMOTE then REMOTE:releaseRoot()end
  if homeWorld==FARM then homeWorld=nil;homeStand=nil end
  local function resumeKnownHome()
-  if homeWorld and present(homeWorld)then
+  if homeWorld and loaded(homeWorld)then
    -- Reconnect may finish at home, including its white door. Restore this
    -- destination before movement guards can restore a stale farm destination.
    enter(homeWorld,"");collectOn();return true
@@ -641,8 +641,9 @@ local function home()
  if resumeKnownHome()then return end
  while elapsed-warpAt<math.max(10000,native("warp"))do waitOnline();pause(100)end
  if resumeKnownHome()then return end
- -- A loaded origin/farm is not a /home response. Wait for the transition;
- -- retry only after five seconds and a loaded online world, never during EXIT.
+ -- A farm is not a /home response. Retry the command after five seconds
+ -- even if the current map is incomplete; map completeness gates PNB, not
+ -- permission to resend a chat command. Never send during offline/EXIT.
  expected=nil;synced=nil
  bot:say("/home");warpAt=elapsed
  local candidate,stableAt
@@ -659,11 +660,17 @@ local function home()
   else
    candidate=nil;stableAt=nil
    note("Waiting for /home destination; current="..n.."; departure="..origin.."; status="..tostring(bot.status))
-   if loaded(n)and elapsed-warpAt>=5000 then
+   if online()and n~=""and n~="EXIT"and elapsed-warpAt>=5000 then
     guard() -- online/command guards, with no farm-return destination set
-    if online()and loaded(name())then
-     bot:say("/home");warpAt=elapsed
-     log("Home transition pending; /home retry after 5 seconds")
+    local current=name()
+    if online()and current~=""and current~="EXIT"then
+     local w=bot:getWorld();local total=0
+     for _ in pairs(w:getTiles())do total=total+1 end
+     local mapSize=(w.x or 0)*(w.y or 0)
+     if online()and name()==current then
+      bot:say("/home");warpAt=elapsed
+      log("/home retry sent; from="..current.."; tiles="..total.."/"..mapSize)
+     end
     end
    end
   end
