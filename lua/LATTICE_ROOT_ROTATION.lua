@@ -27,6 +27,7 @@ local FARM,FARM_DOOR,position,stand,currentFarmIndex,botIndex
 local visitQueue,visitFilling,seedStockEmpty
 local elapsed=0
 local expected,synced,warpAt=nil,nil,-10000
+local arrivalEpoch=0
 local treePairs={}
 local seedStorage=CONFIG.seed_storage
 local activeStorage=seedStorage
@@ -132,7 +133,7 @@ local function enter(n,door)
   if complete then
    REMOTE:setPhase("world_sync")
    pause(2000)
-   if ready()then synced=n;log("World ready: "..n);REMOTE:setPhase(previousPhase);return end
+   if ready()then synced=n;arrivalEpoch=arrivalEpoch+1;log("World ready: "..n);REMOTE:setPhase(previousPhase);return end
   end
   local current=name()
   local atTarget=present(n)
@@ -185,23 +186,40 @@ local function open(t)
 end
 local function walk(x,y,stillNeeded)
  guard()
- if stillNeeded and not stillNeeded()then return false end
- if bot.x==x and bot.y==y then return true end
- if not open(tile(x,y))then return false end
- local path=bot:getPath(x,y)
- if not path or #path==0 then return false end
- guard()
- if not open(tile(x,y))or(stillNeeded and not stillNeeded())then return false end
- bot:findPath(x,y)
- local previous,stalled=bot.x..":"..bot.y,0
+ local destination=name()
+ local sentEpoch,previous,stalledSince
+ local function needed()
+  return present(destination)and open(tile(x,y))and(not stillNeeded or stillNeeded())
+ end
  while true do
-  local wasWorld=name();guard()
-  if name()~=wasWorld then return false end
+  guard()
+  if not needed()then return false end
   if bot.x==x and bot.y==y then return true end
-  pause(100)
-  local position=bot.x..":"..bot.y
-  if position==previous then stalled=stalled+1 else previous,stalled=position,0 end
-  if stalled>=math.max(10,math.ceil(native("move")/100)*6)then return false end
+  if sentEpoch~=arrivalEpoch then
+   -- GAUT clears its saved path on reconnect; Wheat resubmits native movement.
+   -- A world restore cancels the old path, even when its world name is equal.
+   local snapshot=arrivalEpoch
+   local path=bot:getPath(x,y)
+   guard()
+   if not needed()then return false end
+   if snapshot==arrivalEpoch then
+    if not path or #path==0 then note("No path in "..destination.." to "..x..","..y);return false end
+    local resuming=sentEpoch~=nil
+    bot:findPath(x,y);sentEpoch=snapshot
+    previous=bot.x..":"..bot.y;stalledSince=elapsed
+    if resuming then note("Movement resumed after reconnect: "..destination.." -> "..x..","..y)end
+   else
+    pause(100) -- recompute a path from the newly synchronized position
+   end
+  else
+   local position=bot.x..":"..bot.y
+   if position~=previous then previous=position;stalledSince=elapsed end
+   if elapsed-stalledSince>=math.max(2000,native("move")*6)then
+    note("Path stalled in "..destination..": "..bot.x..","..bot.y.." -> "..x..","..y)
+    return false
+   end
+   pause(100)
+  end
  end
 end
 local function approach(x,y,stillNeeded)
@@ -730,7 +748,7 @@ local function home()
    if candidate~=n then candidate=n;stableAt=elapsed end
    if elapsed-stableAt>=2000 then
     if homeWorld~=n then homeStand=nil end
-    homeWorld=n;expected={world=n,door=""};synced=n
+    homeWorld=n;expected={world=n,door=""};synced=n;arrivalEpoch=arrivalEpoch+1
     log("Home ready: "..n);collectOn();REMOTE:setPhase("pnb");return
    end
   else

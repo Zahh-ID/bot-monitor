@@ -378,6 +378,37 @@ class ManagedRotationTests(unittest.TestCase):
         current={name='EXIT'};bot.status=26;recover=clock+.3;recoveryWorld='HOME'
         assert(api.selectPNBStand()and current==homeWorld and n==0)
         """)
+    def test_cancelled_pnb_path_is_reissued_after_native_reconnect(self):
+        for destination in ('HOME','FARM'):
+            with self.subTest(destination=destination):
+                l=load();l.globals().reconnectDestination=destination
+                l.execute("""
+                inventory={[8622]=3,[8623]=10};local path=bot.findPath;local hits=bot.hit
+                pathCalls=0;local interrupted=false
+                local pendingMove;local oldSleep=sleep
+                function sleep(ms)
+                 oldSleep(ms)
+                 if pendingMove and clock>=pendingMove.at and bot.status==1 and current==homeWorld then
+                  local p=pendingMove;pendingMove=nil;path(bot,p.x,p.y)
+                 end
+                end
+                function bot:findPath(x,y)
+                 assert(self.status==1 and current==homeWorld)
+                 pathCalls=pathCalls+1
+                 if not interrupted then
+                  interrupted=true;self.status=26;current={name='EXIT'}
+                  recover=clock+.3;recoveryWorld=reconnectDestination;return -- native path cancelled
+                 end
+                 pendingMove={x=x,y=y,at=clock+.6} -- native movement is asynchronous
+                end
+                function bot:hit(x,y)
+                 local t=current:getTile(x,y)
+                 if t.fg==8622 then t.fg=0;object(current,8623,1,x,y);return end
+                 return hits(self,x,y)
+                end
+                assert(api.pnb()and current==farm and inventory[8622]==0,'PNB job did not resume its cancelled movement')
+                assert(pathCalls==2,'reconnect must resubmit one fresh path, without a burst')
+                """)
     def test_repeated_pnb_checks_do_not_rebuild_full_home_tile_table(self):
         l=load();l.execute("""
         assert(api.selectPNBStand())

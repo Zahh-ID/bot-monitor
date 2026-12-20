@@ -63,6 +63,34 @@ def load(index=1,before_entry=''):
     return l
 
 class IntegrationTests(unittest.TestCase):
+    def test_farm_reconnect_discards_cancelled_path_and_reacquires_work(self):
+        l=load();l.execute("""
+        local path,hit=bot.getPath,bot.hit;local interrupted=false
+        function bot:getPath(x,y)
+         local p=path(self,x,y)
+         if current==farm and not interrupted then
+          interrupted=true;self.status=26;current={name='EXIT'}
+          recover=clock+.3;recoveryWorld='FARM'
+         end
+         return p
+        end
+        function bot:hit(x,y)
+         if current==farm then
+          local t=current:getTile(x,y)
+          if t.fg==8623 or t.fg==8626 then
+           assert(ROTATION_REMOTE:authorizeTile('FARM',x,t.fg==8626 and y-1 or y,'harvest'),'stale reservation reused after reconnect')
+          end
+         end
+         return hit(self,x,y)
+        end
+        local done=false
+        for i=1,40 do if api.pass()then done=true;break end;api.pause(500)end
+        assert(interrupted and done and current==farm and rootHits==4)
+        local requests={}
+        for _,r in ipairs(calls)do if r.action=='reserve_work'then requests[r.request_id]=true end end
+        local n=0;for _ in pairs(requests)do n=n+1 end
+        assert(n>=2,'farm work must be reacquired after reconnect')
+        """)
     def test_native_tile_collections_complete_startup_harvest_and_home_pnb(self):
         for index in (7,8):
             with self.subTest(index=index):
