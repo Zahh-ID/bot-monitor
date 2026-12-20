@@ -4,3 +4,5 @@
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 
 .worker-message{line-height:1.6;overflow-wrap:anywhere;margin-bottom:12px;max-height:72px;overflow:auto}
+
+.all-bot-actions{flex-wrap:wrap;justify-content:flex-end;flex-shrink:0}.all-bot-actions button{white-space:nowrap}@media(max-width:850px){.all-bot-actions{justify-content:flex-start}}
