@@ -46,9 +46,10 @@ HttpClient={new=function()
 end}
 '''
 
-def load():
+def load(index=1):
     l=LuaRuntime(unpack_returned_tuples=True)
     l.execute((ROOT/'tests/rotation_fixture.lua').read_text(encoding='utf-8'))
+    l.globals().bot.index=index
     l.execute(ROTATION_SETUP)
     l.globals().JSON=l.execute((ROOT/'lua/json.lua').read_text(encoding='utf-8'))
     l.execute(HTTP)
@@ -60,6 +61,51 @@ def load():
     return l
 
 class IntegrationTests(unittest.TestCase):
+    def test_shared_home_storage_recovery_cycle_for_twelve_workers(self):
+        for index in range(1,13):
+            with self.subTest(index=index):
+                l=load(index);l.execute("""
+                inventory={[8622]=6,[8623]=80};local started=clock
+                local commands,first,homeMapReady=0,nil,math.huge
+                local farmTiles,homeTiles=farm.getTiles,homeWorld.getTiles
+                function farm:getTiles()
+                 if commands==1 then return{farmTiles(self)[1]}end
+                 return farmTiles(self)
+                end
+                function homeWorld:getTiles()
+                 if clock<homeMapReady then return{homeTiles(self)[1]}end
+                 return homeTiles(self)
+                end
+                function bot:say(text)
+                 assert(text=='/home'and self.status==1)
+                 commands=commands+1
+                 if commands==1 then first=clock;return end -- lost request, partial farm map
+                 if commands==2 then assert(clock-first>=4.999 and clock-first<5.2)end
+                 current={name='EXIT'};self.status=26
+                 recoveryWorld='HOME';recover=clock+.3;homeMapReady=clock+2
+                end
+                local originalSleep=sleep
+                function sleep(ms)
+                 assert(clock-started<300,'shared transition never made progress')
+                 if commands==1 then assert(clock-first<6,'home retry blocked by partial farm map')end
+                 originalSleep(ms)
+                end
+                local place=bot.place
+                function bot:place(x,y,id)
+                 if id==8622 then
+                  assert(current==homeWorld and clock>=homeMapReady,'PNB began before home was ready')
+                  assert(not ROTATION_REMOTE.work,'reservation was retained during home PNB')
+                 end
+                 return place(self,x,y,id)
+                end
+                assert(api.pnb()and current==farm and inventory[8622]==0)
+                local stored=false
+                for _,a in ipairs(actions)do if a[1]=='drop'and a[2]==8623 then stored=true end end
+                assert(stored and commands>=3,'home -> storage -> home cycle was not exercised')
+                local retries=0
+                for _,s in ipairs(logs)do if s:find('/home retry sent;',1,true)then retries=retries+1 end end
+                assert(retries>=1 and #calls<100,'missing retry feedback or HTTP storm')
+                """)
     def test_native_http_controller_finishes_owned_tree_root_plant_and_home_pnb(self):
         l=load();l.execute("""
         local hit,place=bot.hit,bot.place
