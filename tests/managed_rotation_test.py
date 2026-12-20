@@ -39,6 +39,51 @@ def load(extra=''):
     l.execute('api.initialize();api.farm()')
     return l
 class ManagedRotationTests(unittest.TestCase):
+    def test_native_map_exceptions_wait_in_place_then_resume(self):
+        for failure in ('field', 'iterator', 'lookup', 'dimensions', 'collection'):
+            with self.subTest(failure=failure):
+                l=load("""
+                local tiles,getTile,oldSleep,warp=farm.getTiles,farm.getTile,sleep,bot.warp
+                mapWarps=0;mapFailures=0
+                local function fail()
+                 mapFailures=mapFailures+1;error('Exception: Access Violation.')
+                end
+                function bot:warp(n,door)
+                 if n=='FARM'then mapWarps=mapWarps+1 end
+                 return warp(self,n,door)
+                end
+                function farm:getTiles()
+                 if clock>=5 then return tiles(self)end
+                 if 'FAILURE'=='collection'then fail()end
+                 if 'FAILURE'=='lookup'then return{}end
+                 if 'FAILURE'=='iterator'then
+                  return setmetatable({},{__pairs=function()
+                   return function()fail()end,nil,nil
+                  end})
+                 end
+                 if 'FAILURE'=='field'then
+                  return{setmetatable({},{__index=function()fail()end})}
+                 end
+                 return tiles(self)
+                end
+                function farm:getTile(x,y)
+                 if clock<5 and 'FAILURE'=='lookup'and x==1 and y==1 then fail()end
+                 return getTile(self,x,y)
+                end
+                if 'FAILURE'=='dimensions'then
+                 farm.x=nil
+                 setmetatable(farm,{__index=function(_,k)if k=='x'then fail()end end})
+                end
+                function sleep(ms)
+                 assert(clock<20,'native read failure did not recover')
+                 oldSleep(ms)
+                 if clock>=5 and 'FAILURE'=='dimensions'then farm.x=14 end
+                end
+                """.replace('FAILURE',failure))
+                self.assertEqual(l.eval('current==farm'),True)
+                self.assertEqual(l.globals().mapWarps,1)
+                self.assertGreater(l.globals().mapFailures,0)
+
     def test_native_userdata_tile_collection_is_accepted_for_startup_and_home(self):
         l=load("""
         local tiles=farm.getTiles

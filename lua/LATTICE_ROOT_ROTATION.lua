@@ -50,7 +50,10 @@ end
 local function delay(kind)pause(native(kind))end
 local function online()return bot.status==BotStatus.online end
 local function name()
- local w=bot:getWorld();return w and tostring(w.name):upper()or ""
+ local ok,n=pcall(function()
+  local w=bot:getWorld();return w and tostring(w.name):upper()or ""
+ end)
+ return ok and n or ""
 end
 local function count(id)return bot:getInventory():getItemCount(id)end
 if REMOTE then REMOTE.provider=function()
@@ -59,9 +62,12 @@ if REMOTE then REMOTE.provider=function()
 end end
 local function present(n)return online()and name()==n end
 local function tile(x,y)
+ local ok,t=pcall(function()
  local w=bot:getWorld()
  if not w or not w.x or not w.y or x<0 or y<0 or x>=w.x or y>=w.y then return end
  return w:getTile(x,y)
+ end)
+ if ok then return t end
 end
 local function access(x,y)
  local value=bot:getWorld():hasAccess(x,y)
@@ -78,9 +84,14 @@ local function waitOnline()
  if reconnected then warpAt=elapsed end -- let native login/world initialization settle before another warp
 end
 local function loaded(n)
+ -- Native world/tile userdata can be invalidated during login or a world swap.
+ -- Protect the complete read (including __index and iterator advancement),
+ -- not just pairs(): the binding surfaces these failures as Lua exceptions.
+ local ok,complete,reason=pcall(function()
  if not present(n)then return false,"different world" end
  local w=bot:getWorld()
- if not w.x or not w.y or w.x<=0 or w.y<=0 or not tile(bot.x,bot.y)then return false,"world dimensions/position pending" end
+ local width,height=w.x,w.y
+ if not width or not height or width<=0 or height<=0 or not tile(bot.x,bot.y)then return false,"world dimensions/position pending" end
  local tiles=w:getTiles()
  if tiles==nil then return false,"tile data pending (nil)" end
  -- Match FERTILE_ROTATION: native collections may be userdata with __pairs.
@@ -96,19 +107,22 @@ local function loaded(n)
   local kind=type(t)
   if kind=="userdata"or kind=="table"then
    local x,y=t.x,t.y
-   if type(x)=="number"and type(y)=="number"and x%1==0 and y%1==0 and x>=0 and y>=0 and x<w.x and y<w.y and mapped(t,x,y)then
-    local key=y*w.x+x
+   if type(x)=="number"and type(y)=="number"and x%1==0 and y%1==0 and x>=0 and y>=0 and x<width and y<height and mapped(t,x,y)then
+    local key=y*width+x
     if not seen[key]then seen[key]=true;total=total+1 end
    end
   end
  end
- if total==w.x*w.y then return true end
+ if total==width*height then return present(n),"world changed during map scan" end
  -- Some native tables omit empty tiles or carry metadata. Check the actual
  -- coordinate lookup before treating enumeration length as a loading failure.
- for y=0,w.y-1 do for x=0,w.x-1 do
-  if not mapped(w:getTile(x,y),x,y)then return false,"map pending at "..x..","..y.."; enumerated="..total.."/"..(w.x*w.y)end
+ for y=0,height-1 do for x=0,width-1 do
+  if not mapped(w:getTile(x,y),x,y)then return false,"map pending at "..x..","..y.."; enumerated="..total.."/"..(width*height)end
  end end
- return true
+ return present(n),"world changed during map scan"
+ end)
+ if not ok then return false,"native world data pending" end
+ return complete,reason
 end
 local function enter(n,door)
  if REMOTE and name()~=n:upper()then REMOTE:releaseRoot()end
