@@ -77,35 +77,75 @@ local function waitOnline()
  if reconnected then warpAt=elapsed end -- let native login/world initialization settle before another warp
 end
 local function loaded(n)
- if not present(n)then return false end
+ if not present(n)then return false,"different world" end
  local w=bot:getWorld()
- if not w.x or not w.y or w.x<=0 or w.y<=0 or not tile(bot.x,bot.y)then return false end
+ if not w.x or not w.y or w.x<=0 or w.y<=0 or not tile(bot.x,bot.y)then return false,"world dimensions/position pending" end
  local tiles=w:getTiles()
- if type(tiles)~="table"then return false end
- local total=0;for _ in pairs(tiles)do total=total+1 end
- return total==w.x*w.y
+ if type(tiles)~="table"then return false,"tile table pending" end
+ local function mapped(t,x,y)
+  local kind=type(t)
+  return(kind=="userdata"or kind=="table")and t.x==x and t.y==y and type(t.fg)=="number"and type(t.bg)=="number"
+ end
+ local seen,total={},0
+ for _,t in pairs(tiles)do
+  local kind=type(t)
+  if kind=="userdata"or kind=="table"then
+   local x,y=t.x,t.y
+   if type(x)=="number"and type(y)=="number"and x%1==0 and y%1==0 and x>=0 and y>=0 and x<w.x and y<w.y and mapped(t,x,y)then
+    local key=y*w.x+x
+    if not seen[key]then seen[key]=true;total=total+1 end
+   end
+  end
+ end
+ if total==w.x*w.y then return true end
+ -- Some native tables omit empty tiles or carry metadata. Check the actual
+ -- coordinate lookup before treating enumeration length as a loading failure.
+ for y=0,w.y-1 do for x=0,w.x-1 do
+  if not mapped(w:getTile(x,y),x,y)then return false,"map pending at "..x..","..y.."; enumerated="..total.."/"..(w.x*w.y)end
+ end end
+ return true
 end
 local function enter(n,door)
  if REMOTE and name()~=n:upper()then REMOTE:releaseRoot()end
  n=n:upper();door=door or "";expected={world=n,door=door}
  local function ready()
-  if not loaded(n)then return false end
+  local complete,reason=loaded(n)
+  if not complete then return false,reason end
   local t=tile(bot.x,bot.y)
-  return t and(door==""or t.fg~=6)
+  if door~=""and t and t.fg==6 then return false,"white door; awaiting door ID" end
+  return t~=nil
  end
  if synced==n and present(n)then
   local t=tile(bot.x,bot.y)
   if t and(door==""or t.fg~=6)then return end
  end
+ local previousPhase=REMOTE.phase or"idle"
+ local exitSince
  synced=nil;bot.auto_collect=false
  while true do
-  waitOnline()
-  if ready()then
+  REMOTE:checkpoint();waitOnline()
+  local complete,reason=ready()
+  if complete then
+   REMOTE:setPhase("world_sync")
    pause(2000)
-   if ready()then synced=n;log("World ready: "..n);return end
+   if ready()then synced=n;log("World ready: "..n);REMOTE:setPhase(previousPhase);return end
   end
-  if online()and elapsed-warpAt>=math.max(10000,native("warp"))then
-   bot:warp(n,door);warpAt=elapsed
+  local current=name()
+  local atTarget=present(n)
+  local position=atTarget and tile(bot.x,bot.y)
+  local needsDoor=door~=""and position and position.fg==6
+  if atTarget and not needsDoor then
+   REMOTE:setPhase("world_sync")
+   note("Waiting for map: "..n.."; "..tostring(reason).."; position="..bot.x..","..bot.y)
+  else
+   REMOTE:setPhase("entering_world")
+   note("Entry pending: target="..n.."; current="..current.."; "..tostring(reason))
+   if current==""or current=="EXIT"then exitSince=exitSince or elapsed else exitSince=nil end
+   local nativeReady=not exitSince or elapsed-exitSince>=10000
+   if online()and nativeReady and elapsed-warpAt>=math.max(10000,native("warp"))then
+    bot:warp(n,door);warpAt=elapsed
+    log("Warp request: "..n..(door~=""and"|"..door or""))
+   end
   end
   pause(100)
  end

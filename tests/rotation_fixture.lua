@@ -211,3 +211,13 @@ end
 bot.level=99
 local baseInfo=getInfo
 function getInfo(id)local v=baseInfo(id);if v and v.level==nil then v.level=0 end;return v end
+
+-- A partial enumeration alone can represent a sparse, fully loaded map.
+-- Genuine loading faults also leave a coordinate unavailable to getTile.
+function simulateMissingMapCoordinate(w,isReady)
+ local getTile=w.getTile
+ function w:getTile(x,y)
+  if not isReady()and x==self.x-1 and y==self.y-1 then return nil end
+  return getTile(self,x,y)
+ end
+end

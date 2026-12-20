@@ -46,7 +46,7 @@ HttpClient={new=function()
 end}
 '''
 
-def load(index=1):
+def load(index=1,before_entry=''):
     l=LuaRuntime(unpack_returned_tuples=True)
     l.execute((ROOT/'tests/rotation_fixture.lua').read_text(encoding='utf-8'))
     l.globals().bot.index=index
@@ -57,10 +57,37 @@ def load(index=1):
     l.globals().install=l.execute((DRAFT/'work-control.lua').read_text(encoding='utf-8'))
     l.execute("ROTATION_REMOTE=install(factory({url='http://draft',token='draft-local-test-token-123456789'}))")
     l.globals().api=l.execute((DRAFT/'LATTICE_ROOT_ROTATION.lua').read_text(encoding='utf-8'))
-    l.execute('api.initialize();api.farm()')
+    l.execute('api.initialize()')
+    if before_entry:l.execute(before_entry)
+    l.execute('api.farm()')
     return l
 
 class IntegrationTests(unittest.TestCase):
+    def test_partial_farm_startup_reports_progress_and_honors_pause_without_warp_storm(self):
+        l=load(8,"""
+        local warp,oldSleep,tiles=bot.warp,sleep,farm.getTiles;farmWarps=0;farmReadyAt=math.huge
+        simulateMissingMapCoordinate(farm,function()return clock>=farmReadyAt end)
+        function farm:getTiles()if clock<farmReadyAt then return{tiles(self)[1]}end;return tiles(self)end
+        function bot:warp(n,door)
+         if n=='FARM'then farmWarps=farmWarps+1;farmReadyAt=clock+12 end
+         return warp(self,n,door)
+        end
+        function sleep(ms)
+         assert(clock<45,'farm entry stalled')
+         if clock>=5 and clock<16 then server.mode='paused'elseif clock>=16 then server.mode='running'end
+         oldSleep(ms)
+        end
+        """)
+        l.execute("""
+        assert(current==farm and farmWarps==1 and clock>=16)
+        local reported=false
+        for _,r in ipairs(calls)do
+         if r.action=='sync'and r.report and r.report.phase=='world_sync'then
+          reported=true;assert(r.report.farm=='FARM'and r.report.seeds==100 and r.report.applied_revision==1)
+         end
+        end
+        assert(reported and #calls<15,'entry loop lost heartbeat or flooded HTTP')
+        """)
     def test_home_transition_fault_matrix(self):
         for index in (1,8,9,14):
             for scenario in ('direct','ignored','slow_exit','online_exit','partial_home','reconnect','paused','api_failure','no_path'):
@@ -70,6 +97,7 @@ class IntegrationTests(unittest.TestCase):
                     inventory={[8622]=1,[8623]=10};local started=clock
                     local commands,unpauseAt=0,nil
                     local homeTiles,oldSleep,path=homeWorld.getTiles,sleep,bot.getPath
+                    simulateMissingMapCoordinate(homeWorld,function()return not((scenario=='partial_home'or scenario=='reconnect')and commands<2)end)
                     function homeWorld:getTiles()
                      if (scenario=='partial_home'or scenario=='reconnect')and commands<2 then return{homeTiles(self)[1]}end
                      return homeTiles(self)
@@ -118,6 +146,8 @@ class IntegrationTests(unittest.TestCase):
                 inventory={[8622]=6,[8623]=80};local started=clock
                 local commands,first,homeMapReady=0,nil,math.huge
                 local farmTiles,homeTiles=farm.getTiles,homeWorld.getTiles
+                simulateMissingMapCoordinate(farm,function()return commands~=1 end)
+                simulateMissingMapCoordinate(homeWorld,function()return clock>=homeMapReady end)
                 function farm:getTiles()
                  if commands==1 then return{farmTiles(self)[1]}end
                  return farmTiles(self)

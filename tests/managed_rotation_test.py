@@ -39,6 +39,48 @@ def load(extra=''):
     l.execute('api.initialize();api.farm()')
     return l
 class ManagedRotationTests(unittest.TestCase):
+    def test_startup_does_not_reset_partial_farm_map_by_rewarping(self):
+        l=load("""
+        local warp,tiles,getTile,oldSleep=bot.warp,farm.getTiles,farm.getTile,sleep
+        farmReadyAt=math.huge;farmWarps=0
+        function bot:warp(n,door)
+         if n=='FARM'then farmWarps=farmWarps+1;farmReadyAt=clock+12 end
+         return warp(self,n,door)
+        end
+        function farm:getTiles()if clock<farmReadyAt then return{tiles(self)[1]}end;return tiles(self)end
+        function farm:getTile(x,y)if clock<farmReadyAt and x==1 and y==1 then return nil end;return getTile(self,x,y)end
+        function sleep(ms)assert(clock<40,'repeated warps prevent farm loading');oldSleep(ms)end
+        """)
+        self.assertEqual(l.globals().farmWarps,1)
+        self.assertEqual(l.eval('current==farm'),True)
+    def test_farm_readiness_ignores_metadata_and_supports_sparse_tile_enumeration(self):
+        for shape in ('metadata','sparse'):
+            with self.subTest(shape=shape):
+                l=load("""
+                local tiles,oldSleep=farm.getTiles,sleep
+                function farm:getTiles()
+                 local all=tiles(self)
+                 if 'SHAPE'=='sparse'then
+                  local result={};for k,t in pairs(all)do if t.fg~=0 then result[k]=t end end;return result
+                 end
+                 local result={};for k,t in pairs(all)do result[k]=t end;result.metadata={loaded=true};return result
+                end
+                function sleep(ms)assert(clock<25,'complete farm rejected by enumeration shape');oldSleep(ms)end
+                """.replace('SHAPE',shape))
+                self.assertEqual(l.eval('current==farm'),True)
+    def test_farm_still_retries_configured_door_after_main_door_spawn(self):
+        l=load("""
+        local warp=bot.warp;farmWarps=0;firstWarpAt=nil
+        function bot:warp(n,door)
+         if n=='FARM'then
+          assert(door=='COKZAHH');farmWarps=farmWarps+1
+          if farmWarps==1 then firstWarpAt=clock;farm:getTile(4,4).fg=6
+          else assert(clock-firstWarpAt>=9.999);farm:getTile(4,4).fg=0 end
+         end
+         return warp(self,n,door)
+        end
+        """)
+        self.assertEqual(l.globals().farmWarps,2)
     def test_denied_root_claim_prevents_root_punches(self):
         l=load('remote.allow=false');l.execute("api.service(2,2,2);assert(rootHits==0 and farm:getTile(2,3).fg==8626)")
     def test_claim_is_required_before_each_actual_root_punch(self):
@@ -170,6 +212,7 @@ class ManagedRotationTests(unittest.TestCase):
     def test_home_retries_without_accepting_loaded_farm(self):
         l=load("cfg.pnb={full_collision_home=true,home_above_index=0,require_ground=true}");l.execute("""
         local n,first=0,nil
+        simulateMissingMapCoordinate(farm,function()return n~=1 end)
         function bot:say(text)
          assert(text=='/home'and self.status==1);n=n+1
          if n==1 then first=clock else
@@ -185,6 +228,7 @@ class ManagedRotationTests(unittest.TestCase):
         local tiles=farm.getTiles
         function farm:getTiles()return{tiles(self)[1]}end
         local n,first=0,nil
+        simulateMissingMapCoordinate(farm,function()return n~=1 end)
         function bot:say(text)
          assert(text=='/home'and self.status==1);n=n+1
          if n==1 then first=clock else
@@ -218,6 +262,7 @@ class ManagedRotationTests(unittest.TestCase):
     def test_incomplete_home_map_is_retried_before_pnb(self):
         l=load();l.execute("""
         local tiles=homeWorld.getTiles;local n,first=0,nil
+        simulateMissingMapCoordinate(homeWorld,function()return n>=2 end)
         function homeWorld:getTiles()if n<2 then return{tiles(self)[1]}end;return tiles(self)end
         function bot:say(text)
          assert(text=='/home'and self.status==1);n=n+1
