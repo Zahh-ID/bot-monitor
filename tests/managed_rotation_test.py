@@ -39,6 +39,47 @@ def load(extra=''):
     l.execute('api.initialize();api.farm()')
     return l
 class ManagedRotationTests(unittest.TestCase):
+    def test_home_cleanup_hits_once_per_tile_per_sweep_including_background(self):
+        l=load();l.execute("""
+        -- Grounded home selection synchronizes /home before setting up leftovers.
+        assert(api.selectPNBStand());local p=api.getStand()
+        local targets={}
+        for dx=-1,1 do
+         local t=homeWorld:getTile(p.x+dx,p.y-1)
+         if dx==0 then t.bg=8622 else t.fg=8622 end
+         targets[#targets+1]=t
+        end
+        local punches,hits={},{}
+        function bot:hit(x,y)
+         local t=current:getTile(x,y)
+         assert(current==homeWorld and(t.fg==8622 or(t.fg==0 and t.bg==8622)),
+          'cleanup punched an empty or unrelated tile')
+         local k=x..','..y;punches[#punches+1]=k;hits[k]=(hits[k]or 0)+1
+         if hits[k]==3 then t.fg=0;t.bg=0 end
+        end
+        local started=clock
+        api.clearHomePNBTiles()
+        assert(#punches==9)
+        for i=1,9,3 do
+         local seen={}
+         for j=i,i+2 do assert(not seen[punches[j]],'repeated hit within sweep');seen[punches[j]]=true end
+        end
+        for _,t in ipairs(targets)do assert(t.fg==0 and t.bg==0)end
+        assert(clock-started<.1,'extra delay added between successful sweeps')
+        """)
+
+    def test_last_home_cleanup_tile_never_punches_empty_neighbors(self):
+        l=load();l.execute("""
+        assert(api.selectPNBStand());local p=api.getStand()
+        local t=homeWorld:getTile(p.x,p.y-1);t.fg=8622
+        local hits=0
+        function bot:hit(x,y)
+         assert(x==t.x and y==t.y and t.fg==8622)
+         hits=hits+1;if hits==3 then t.fg=0 end
+        end
+        api.clearHomePNBTiles();assert(hits==3 and t.fg==0)
+        """)
+
     def test_native_map_exceptions_wait_in_place_then_resume(self):
         for failure in ('field', 'iterator', 'lookup', 'dimensions', 'collection'):
             with self.subTest(failure=failure):

@@ -900,10 +900,11 @@ local function clearHomePNBTiles()
   table.sort(targets,function(a,b)
    return math.abs(a.x-bot.x)+math.abs(a.y-bot.y)<math.abs(b.x-bot.x)+math.abs(b.y-bot.y)
   end)
-  local changed=false
+  local worked=false
   for _,p in ipairs(targets)do
-   local unchanged=0
-   while true do
+   -- One hit per target per sweep, like FERTILE_ROTATION/DIRT_CAVE_SPLICE.
+   -- Re-scan before the next sweep; never finish one block in an inner loop.
+   repeat
     home()
     local t=tile(p.x,p.y)
     if not t or(t.fg~=BLOCK and t.bg~=BLOCK)then break end
@@ -912,16 +913,11 @@ local function clearHomePNBTiles()
     home();t=tile(p.x,p.y)
     if not t or(t.fg~=BLOCK and not(t.fg==0 and t.bg==BLOCK))or not access(p.x,p.y)
      or(bot.x==p.x and bot.y==p.y)or not open(tile(bot.x,bot.y))or not close(p.x,p.y)then break end
-    local fg,bg=t.fg,t.bg
     if not itemLevelAllowed(BLOCK)then return false end
-    bot:hit(p.x,p.y);delay("hit")
-    local live=tile(p.x,p.y)
-    if live and(live.fg~=fg or live.bg~=bg)then changed=true;unchanged=0
-    else unchanged=unchanged+1 end
-    if unchanged>=100 then break end
-   end
+    bot:hit(p.x,p.y);delay("hit");worked=true
+   until true
   end
-  if not changed then
+  if not worked then
    note("Home cleanup pending: PNB item "..BLOCK.." blocked/unreachable; staying home")
    pause(500)
   end
@@ -1214,7 +1210,7 @@ local function run()
 end
 if rawget(_G,"LATTICE_ROTATION_TEST")then
  return{config=CONFIG,initialize=initialize,run=run,farm=farm,service=plotService,harvestRoot=harvestRoot,
-  scan=scanPlots,pnb=pnb,selectPNBStand=selectPNBStand,getPNBSlots=function()return pnbSlots end,pass=farmPass,fillEmpty=fillEmptyPlots,nextFarm=nextFarm,store=storeProfits,fetch=fetchSeeds,pause=pause,
+  scan=scanPlots,pnb=pnb,clearHomePNBTiles=clearHomePNBTiles,selectPNBStand=selectPNBStand,getPNBSlots=function()return pnbSlots end,pass=farmPass,fillEmpty=fillEmptyPlots,nextFarm=nextFarm,store=storeProfits,fetch=fetchSeeds,pause=pause,
   buyGrowSpray=buyGrowSpray,getCutting=function()return CUTTING end,getStand=function()return stand end,
   getItems=function()return{block=BLOCK,seed=SEED,root=ROOT,mature=MATURE,cutting=CUTTING,farm=FARM,door=FARM_DOOR,farmIndex=currentFarmIndex,position=position,seedStorage=seedStorage.world}end}
 end
