@@ -45,6 +45,26 @@ def load():
     lua.execute("client=factory({url='http://localhost:3200',token='test-token'})")
     return lua
 class ClientTests(unittest.TestCase):
+    def test_retry_and_skip_are_acknowledged_only_after_safe_application(self):
+        l=load();l.execute("""
+        client:initialConfig();server.commands={{_id='skip1',seq=1,action='skip'}}
+        client:advance(3000);client:checkpoint();assert(client.visitAction.action=='skip')
+        for _,a in ipairs(client.acks)do assert(a.status~='completed')end
+        local c=client:takeVisitAction();assert(c.action=='skip'and client.visitAction==nil)
+        client:finishVisitAction(c);assert(client.acks[#client.acks].status=='completed')
+        """)
+
+    def test_storage_scan_time_is_captured_before_a_delayed_sync(self):
+        l=load();l.execute("""
+        client:initialConfig()
+        function bot:getWorld()return{name='TEST',getObjects=function()return{{id=8623,count=80}}end}end
+        client:storage('TEST');local observed=client.storageReport and client.storageReport.observed_ms
+        -- An immediate report may already have been acknowledged; inspect the request.
+        if not observed then for _,r in ipairs(requests)do if r.report and r.report.storage then observed=r.report.storage.observed_ms end end end
+        assert(type(observed)=='number')
+        client:advance(5000);assert(client:serverNow()>observed)
+        """)
+
     def test_offline_requests_and_forced_sync_never_touch_http_or_world(self):
         l=load();l.execute("""
         client:initialConfig();local n=#requests

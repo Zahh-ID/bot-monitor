@@ -12,9 +12,31 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
- self.version='2026-12-22.4'
+ self.version='2026-12-22.5'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-22.4; tile reservations v2; home PNB; Auto Cure; HTTP suspended offline')
+ log('Runner 2026-12-22.5; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
+ self.healthReports={};self.healthKnown={};self.transfers={};self.transferSequence=0;self.farmReports={}
+ function self:serverNow()
+  if self.lastServerTime then return math.floor(self.lastServerTime+math.max(0,self.elapsed-self.lastServerLocal))end
+ end
+ function self:healthState(world,code,detail,extra)
+  world=world:upper();local entry={world=world,code=code,detail=detail,attempts=extra and extra.attempts or 0,kind=extra and extra.kind or'farm'}
+  if JSON.encode(entry)==JSON.encode(self.healthKnown[world]or{})then return end
+  self.healthKnown[world]=entry;self.healthReports[world]=entry
+  if not self.healthReport or self.healthReport.world==world then self.healthReport=entry end
+ end
+ function self:storageReceipt(world,item,amount,kind)
+  if amount<=0 then return end
+  self.transferSequence=self.transferSequence+1
+  self.transfers[#self.transfers+1]={id=self.instance..':t:'..self.transferSequence,world=world,item_id=item,amount=amount,kind=kind,observed_ms=self:serverNow()}
+  while #self.transfers>20 do table.remove(self.transfers,1)end
+ end
+ function self:farmProgress(summary)
+  summary.observed_ms=self:serverNow()
+  local key=summary.world..':'..summary.item_id
+  self.farmReports[key]=summary
+  if not self.farmReport or(self.farmReport.world==summary.world and self.farmReport.item_id==summary.item_id)then self.farmReport=summary end
+ end
  function self:advance(ms)self.elapsed=self.elapsed+math.max(1,ms)end
  function self:wait(ms)sleep(ms);self:advance(ms)end
  function self:request(action,extra)
@@ -65,6 +87,9 @@ return function(options)
   local r=self.provider and self.provider()or{}
   r.phase=self.phase;r.applied_revision=self.appliedRevision;r.runner_version=self.version
   if self.storageReport then r.storage=self.storageReport end
+  if self.healthReport then r.health=self.healthReport end
+  if #self.transfers>0 then r.transfers=self.transfers end
+  if self.farmReport then r.farm_progress=self.farmReport end
   local w=bot:getWorld();r.world=w and w.name or'EXIT';r.connection=bot.status;r.x=bot.x;r.y=bot.y;r.gems=bot.gem_count
   return r
  end
@@ -75,7 +100,7 @@ return function(options)
   if not force and self.elapsed<self.nextPoll then return self.healthy end
   local polling=self.remoteConfig and self.remoteConfig.settings.polling
   local report
-  if force or self.storageReport or self.phase~=self.lastReportPhase or self.appliedRevision~=self.lastReportRevision
+  if force or self.storageReport or self.healthReport or self.farmReport or #self.transfers>0 or self.phase~=self.lastReportPhase or self.appliedRevision~=self.lastReportRevision
    or self.elapsed>=(self.nextHeartbeat or 0)then report=self:snapshot()end
   local acks=self.acks
   local r,err,status=self:request('sync',{report=report,acks=acks})
@@ -89,6 +114,11 @@ return function(options)
   end
   self.acks={};self.lastError=nil
   if report then
+   if report.health then self.healthReports[report.health.world]=nil end
+   self.healthReport=nil;for _,pending in pairs(self.healthReports)do self.healthReport=pending;break end
+   if report.transfers then self.transfers={}end
+   if report.farm_progress then self.farmReports[report.farm_progress.world..':'..report.farm_progress.item_id]=nil end
+   self.farmReport=nil;for _,pending in pairs(self.farmReports)do self.farmReport=pending;break end
    if report.storage then self.storageReports[report.storage.world]=nil end
    self.storageReport=nil;for _,pending in pairs(self.storageReports)do self.storageReport=pending;break end
    self.lastReportPhase=self.phase;self.lastReportRevision=self.appliedRevision
@@ -102,6 +132,7 @@ return function(options)
  end
  function self:waitOnline()
   if bot.status==BotStatus.online then return end
+  self.offlineEpoch=(self.offlineEpoch or 0)+1
   self.healthy=false;self.phase='connecting'
   self:releaseRoot() -- local revocation; request() cannot send while offline
   self.pendingClaim=nil;self.pendingWork=nil
@@ -128,16 +159,31 @@ return function(options)
    self:waitOnline()
    self:releaseRoot();bot.auto_collect=false
    self.phase=self.mode=='stopped'and'stopped'or'paused'
-   if self.currentCommand then self.acks[#self.acks+1]={id=self.currentCommand._id,status='completed',detail=self.phase..'; connection left online'};self.currentCommand=nil;self.nextPoll=0 end
+   if self.currentCommand then
+    if self.currentCommand.action=='retry'or self.currentCommand.action=='skip'then self.visitAction=self.currentCommand
+    else self.acks[#self.acks+1]={id=self.currentCommand._id,status='completed',detail=self.phase..'; connection left online'}end
+    self.currentCommand=nil;self.nextPoll=0
+   end
    self:sync(false)
    if not self.session then self.busy=false;return self:checkpoint()end
    self:wait(250)
   end
-  if self.currentCommand then self.acks[#self.acks+1]={id=self.currentCommand._id,status='completed',detail='running'};self.currentCommand=nil end
+  if self.currentCommand then
+   if self.currentCommand.action=='retry'or self.currentCommand.action=='skip'then self.visitAction=self.currentCommand
+   else self.acks[#self.acks+1]={id=self.currentCommand._id,status='completed',detail='running'}end
+   self.currentCommand=nil
+  end
   if self.phase=='paused'or self.phase=='stopped'then self.phase='idle'end
   self.busy=false
  end
  function self:setPhase(phase)self.phase=phase end
+ function self:takeVisitAction()
+  local c=self.visitAction;self.visitAction=nil
+  if c then self:releaseRoot();return c end
+ end
+ function self:finishVisitAction(c)
+  self.acks[#self.acks+1]={id=c._id,status='completed',detail=c.action..' applied at a safe farm transition'}
+ end
  function self:legacy(c)
   local cfg={};for k,v in pairs(c.settings)do cfg[k]=v end
   cfg.farms={};self.visitIds={}
@@ -221,7 +267,7 @@ return function(options)
  function self:storage(world)
   local items,stacks={},0
   for _,o in pairs(bot:getWorld():getObjects())do items[tostring(o.id)]=(items[tostring(o.id)]or 0)+(o.count or 1);stacks=stacks+1 end
-  local snapshot={world=world,items=items,stacks=stacks};self.storageReports[world]=snapshot
+  local snapshot={world=world,items=items,stacks=stacks,observed_ms=self:serverNow()};self.storageReports[world]=snapshot
   if not self.storageReport or self.storageReport.world==world then self.storageReport=snapshot end
   self:sync(true)
  end

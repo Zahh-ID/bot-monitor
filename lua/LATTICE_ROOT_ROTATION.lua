@@ -8,6 +8,7 @@ local bot=getBot()
 local function pnbLimit()return CONFIG.work and CONFIG.work.pnb_blocks or 180 end
 local BLOCK,SEED,ROOT,MATURE,CUTTING
 local SOIL=8772
+local GROW_TIMES=ROTATION_GROW_TIMES or{}
 local GROW_SPRAY=228
 local sprayPurchase
 local lastSprayBuy
@@ -28,6 +29,9 @@ local visitQueue,visitFilling,seedStockEmpty
 local elapsed=0
 local cureMonitor,curing
 local cureInterrupt={}
+local visitInterrupt={}
+local pendingVisit
+local entryFailures={}
 local expected,synced,warpAt=nil,nil,-10000
 local arrivalEpoch=0
 local treePairs={}
@@ -40,11 +44,18 @@ local intervals={move=0,collect=1,hit=2,place=3,harvest=4,plant=5,warp=6,drop=7}
 local function log(s)bot:getLog():append("[LatticeRotation] "..s);if REMOTE then REMOTE.message=s end end
 local lastNote
 local function note(s)if s~=lastNote then lastNote=s;log(s)end end
+local function health(n,code,detail,extra)
+ if n and type(REMOTE.healthState)=="function"then REMOTE:healthState(n,code,detail,extra)end
+end
+local function clearHealth(n,code)
+ if REMOTE.healthKnown and REMOTE.healthKnown[n]and REMOTE.healthKnown[n].code==code then health(n,"ok","Successful live check")end
+end
 -- Native action/movement delays are milliseconds. Event waits use the same
 -- whole-second API calls as BUILD_SOIL_FARM; fractional listenEvents calls
 -- must not be mistaken for elapsed time or a dispatched server response.
 local function pause(ms)
  sleep(math.max(ms,1));elapsed=elapsed+math.max(ms,1);if REMOTE then REMOTE:advance(math.max(ms,1))end
+ if not curing and REMOTE.visitAction then error(visitInterrupt,0)end
  if cureMonitor and not curing and cureMonitor:check()then
   bot.auto_collect=false
   REMOTE:releaseRoot() -- release all reserved plots before any cure-route movement
@@ -149,19 +160,27 @@ local function enter(n,door)
  end
  local previousPhase=REMOTE.phase or"idle"
  local exitSince
+ local attemptSentAt
+ local attemptOfflineEpoch=REMOTE.offlineEpoch or 0
  synced=nil;bot.auto_collect=false
  while true do
+  local wasOffline=not online()
   REMOTE:checkpoint();waitOnline()
+  if wasOffline or attemptOfflineEpoch~=(REMOTE.offlineEpoch or 0)then attemptSentAt=nil end
   local complete,reason=ready()
   if complete then
    REMOTE:setPhase("world_sync")
    pause(2000)
-   if ready()then synced=n;arrivalEpoch=arrivalEpoch+1;log("World ready: "..n);REMOTE:setPhase(previousPhase);return end
+   if ready()then synced=n;arrivalEpoch=arrivalEpoch+1;entryFailures[n]=0;clearHealth(n,"door_failed");log("World ready: "..n);REMOTE:setPhase(previousPhase);return end
   end
   local current=name()
   local atTarget=present(n)
   local position=atTarget and tile(bot.x,bot.y)
   local needsDoor=door~=""and position and position.fg==6
+  if attemptSentAt and elapsed-attemptSentAt>=10000 and online()and current~=""and current~="EXIT"and tile(bot.x,bot.y)then
+   entryFailures[n]=(entryFailures[n]or 0)+1;attemptSentAt=nil
+   if entryFailures[n]>=5 then health(n,"door_failed","Five completed online entry attempts failed; still outside the configured door",{attempts=entryFailures[n],kind=n==FARM and"farm"or"storage"})end
+  end
   if atTarget and not needsDoor then
    REMOTE:setPhase("world_sync")
    note("Waiting for map: "..n.."; "..tostring(reason).."; position="..bot.x..","..bot.y)
@@ -171,7 +190,7 @@ local function enter(n,door)
    if current==""or current=="EXIT"then exitSince=exitSince or elapsed else exitSince=nil end
    local nativeReady=not exitSince or elapsed-exitSince>=10000
    if online()and nativeReady and elapsed-warpAt>=math.max(10000,native("warp"))then
-    bot:warp(n,door);warpAt=elapsed
+    bot:warp(n,door);warpAt=elapsed;attemptSentAt=elapsed;attemptOfflineEpoch=REMOTE.offlineEpoch or 0
     log("Warp request: "..n..(door~=""and"|"..door or""))
    end
   end
@@ -196,6 +215,7 @@ local function itemLevelAllowed(id)
  local key=tostring(id)..":"..tostring(required)..":"..tostring(level)
  if not levelSkipNotes[key]then
   levelSkipNotes[key]=true
+  health(FARM,"level_restricted","Item "..tostring(id).." requires level "..tostring(required).."; bot level "..tostring(level))
   log("Level skip: item="..tostring(id).." requires="..tostring(required).." bot="..tostring(level))
  end
  return false
@@ -217,7 +237,7 @@ local function walk(x,y,stillNeeded)
  while true do
   guard()
   if not needed()then return false end
-  if bot.x==x and bot.y==y then return true end
+  if bot.x==x and bot.y==y then clearHealth(destination,"no_path");return true end
   if sentEpoch~=arrivalEpoch then
    -- GAUT clears its saved path on reconnect; Wheat resubmits native movement.
    -- A world restore cancels the old path, even when its world name is equal.
@@ -226,7 +246,10 @@ local function walk(x,y,stillNeeded)
    guard()
    if not needed()then return false end
    if snapshot==arrivalEpoch then
-    if not path or #path==0 then note("No path in "..destination.." to "..x..","..y);return false end
+    if not path or #path==0 then
+     if destination==FARM then health(FARM,"no_path","No path to work position "..x..","..y)end
+     note("No path in "..destination.." to "..x..","..y);return false
+    end
     local resuming=sentEpoch~=nil
     bot:findPath(x,y);sentEpoch=snapshot
     previous=bot.x..":"..bot.y;stalledSince=elapsed
@@ -318,6 +341,8 @@ local function dropItem(id,keep)
   if pendingDrop then
    local p=pendingDrop
    if count(p.id)<p.before then
+    if type(REMOTE.storageReceipt)=="function"then REMOTE:storageReceipt(name(),p.id,p.before-count(p.id),"drop")end
+    clearHealth(name(),"storage_blocked")
     log("Drop confirmed: item="..p.id.." carried="..count(p.id))
     pendingDrop=nil
    else
@@ -354,6 +379,7 @@ local function dropItem(id,keep)
    if not found then
     local reasons={};for reason,n in pairs(rejected)do reasons[#reasons+1]=reason.."="..n end;table.sort(reasons)
     note("Storage drop blocked: item="..id.." carried="..count(id).." world="..name().." | "..table.concat(reasons,", ").." | "..tostring(firstReason))
+    health(name(),"storage_blocked","Drop grid full or unreachable: "..table.concat(reasons,", "),{kind="storage"})
     resetCursor();pause(1000)
    end
   end
@@ -548,6 +574,7 @@ local function fetchSeeds()
   for _,o in pairs(bot:getWorld():getObjects())do if o.id==SEED then stacks[#stacks+1]=o end end
   if #stacks==0 then
    seedStockEmpty=true
+   health(FARM,"empty_stock","Seed storage "..seedStorage.world.." has no matching seeds")
    log("Seed storage empty for "..SEED.."; finish available farm work, then next farm")
    farm();return false
   elseif not bot:getInventory():canCollect(SEED)then
@@ -569,6 +596,8 @@ local function fetchSeeds()
   end
  end
  log("Seed refill complete: "..SEED.." carried="..count(SEED))
+ if type(REMOTE.storageReceipt)=="function"then REMOTE:storageReceipt(seedStorage.world,SEED,count(SEED),"pickup")end
+ clearHealth(FARM,"empty_stock")
  seedStockEmpty=false;farm();return true
 end
 
@@ -683,21 +712,57 @@ local function plotService(x,y,anchor,plantOnly)
   else return false end
  end
 end
-local function scanPlots()
+local function scanPlots(stage)
  if not cropLevelAllowed()then return{},0 end
  farm();local result,empty={},0
+ local checked,allowed=0,0
+ local summary={world=FARM,item_id=BLOCK,trees=0,ready=0,growing=0,empty=0,mature_roots=0,timing_samples=0,stage=stage or"scan"}
+ local duration=GROW_TIMES[BLOCK]
+ local remainingTotal,firstReady,lastReady=0,nil,nil
  for _,s in pairs(bot:getWorld():getTiles())do
+  if s.fg==SEED then
+   summary.trees=summary.trees+1
+   if ready(s)then summary.ready=summary.ready+1
+   else
+    summary.growing=summary.growing+1
+    -- Live probe: extra.growth rose by exactly 10 during a 10-second sample.
+    -- Use its elapsed seconds and the verified per-crop full duration.
+    local ok,age=pcall(function()local e=s:getExtra();return e and e.growth end)
+    if duration and ok and type(age)=="number"and age>=0 and age<duration then
+     local left=math.ceil(duration-age)
+     summary.timing_samples=summary.timing_samples+1;remainingTotal=remainingTotal+left
+     firstReady=firstReady and math.min(firstReady,left)or left
+     lastReady=lastReady and math.max(lastReady,left)or left
+    end
+   end
+  elseif s.fg==MATURE then summary.mature_roots=summary.mature_roots+1 end
   local x,y=s.x,s.y-1
   if y>=0 and support(s)then
    -- Every valid support is considered, including Y1 soil -> Y0 trees.
    -- No row, edge-column or PNB-stand planting exclusions.
    local t=tile(x,y)
+   if t and t.fg==0 then summary.empty=summary.empty+1 end
+   if t and(t.fg==0 or t.fg==SEED)then
+    checked=checked+1
+    if access(x,y)and(s.fg~=MATURE or access(x,y+1))then allowed=allowed+1 end
+   end
    if t and access(x,y)and(s.fg~=MATURE or access(x,y+1))and(t.fg==0 or t.fg==SEED)and plotLevelAllowed(t,s)and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)then
     if t.fg==0 then empty=empty+1 end
     if t.fg==0 or ready(t)then result[#result+1]={x=x,y=y}end
    end
   end
  end
+ if checked>0 then
+  health(FARM,allowed==0 and"no_access"or allowed<checked and"partial_access"or"ok",allowed.." of "..checked.." plots accessible using world:hasAccess(x,y)")
+ end
+ summary.grow_duration_s=duration
+ if summary.timing_samples>0 then
+  summary.remaining_avg_s=math.ceil(remainingTotal/summary.timing_samples)
+  summary.remaining_min_s=firstReady;summary.remaining_max_s=lastReady
+ elseif summary.growing==0 then
+  summary.remaining_avg_s=0;summary.remaining_min_s=0;summary.remaining_max_s=0
+ end
+ if type(REMOTE.farmProgress)=="function"then REMOTE:farmProgress(summary)end
  table.sort(result,function(a,b)if a.y~=b.y then return a.y<b.y end;return a.x<b.x end)
  return result,empty
 end
@@ -1168,6 +1233,10 @@ local function farmPass()
 end
 
 local function nextFarm()
+ -- Capture a complete live tree snapshot before any storage/home departure.
+ -- Every worker scans the whole farm; the dashboard selects the newest scan,
+ -- never adds multiple workers' counts together.
+ if present(FARM)then scanPlots("leaving")end
  visitQueue=nil;visitFilling=nil;seedStockEmpty=false
  local previous=FARM
  local nextConfig,nextIndex=CONFIG,currentFarmIndex%#CONFIG.farms+1
@@ -1228,16 +1297,25 @@ local function run()
  log("Starting rotation at farm "..currentFarmIndex.."/"..#CONFIG.farms.."; shared plots; home PNB for every block and every bot; worker "..position)
  while true do
   local ok,err=xpcall(function()
-   if farmPass()then nextFarm()end
+   if pendingVisit then
+    REMOTE:releaseRoot()
+    if pendingVisit.action=="skip"and(count(BLOCK)>0 or pnbPending)and not pnb()then pause(500);return end
+    local request=pendingVisit;pendingVisit=nil
+    if request.action=="skip"then nextFarm()
+    else visitQueue=nil;visitFilling=nil;seedStockEmpty=false;synced=nil;farm()end
+    REMOTE:finishVisitAction(request)
+   elseif farmPass()then nextFarm()end
    pause(100)
-  end,function(e)if e==cureInterrupt then return e end;return debug.traceback(e,2)end)
+  end,function(e)if e==cureInterrupt or e==visitInterrupt then return e end;return debug.traceback(e,2)end)
   if not ok then
-   if err~=cureInterrupt then cureMonitor:close();error(err,0)end
-   curing=true;expected=nil;synced=nil
-   cureMonitor:run()
-   visitQueue=nil;visitFilling=nil -- fresh tile data and reservations after returning
-   farm()
-   curing=false
+   if err==visitInterrupt then pendingVisit=REMOTE:takeVisitAction()
+   elseif err==cureInterrupt then
+    curing=true;expected=nil;synced=nil
+    cureMonitor:run()
+    visitQueue=nil;visitFilling=nil -- fresh tile data and reservations after returning
+    farm()
+    curing=false
+   else cureMonitor:close();error(err,0)end
   end
  end
 end

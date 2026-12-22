@@ -62,6 +62,14 @@ def load():
     return l
 
 class DraftRotationTests(unittest.TestCase):
+    def test_final_farm_snapshot_is_taken_before_leaving(self):
+        l=load();l.execute("""
+        function remote:farmProgress(p)
+         assert(current==farm,'farm scan occurred after departure')
+         self.progress=p
+        end
+        api.nextFarm();assert(remote.progress and remote.progress.stage=='leaving')
+        """)
     def test_cure_interrupt_releases_work_and_resumes_farm_with_fresh_reservation(self):
         l=load();l.execute("""
         local cured,reacquired,closed=false,false,false

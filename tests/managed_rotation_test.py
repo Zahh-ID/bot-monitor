@@ -39,6 +39,48 @@ def load(extra=''):
     l.execute('api.initialize();api.farm()')
     return l
 class ManagedRotationTests(unittest.TestCase):
+    def test_farm_scan_reports_tree_totals_and_growth_average_from_elapsed_seconds(self):
+        l=load("""
+        ROTATION_GROW_TIMES={[8622]=1300}
+        function remote:farmProgress(p)self.progress=p end
+        local a,b=farm:getTile(2,2),farm:getTile(4,4)
+        a.ready=false;b.ready=false
+        function a:getExtra()return{growth=300}end
+        function b:getExtra()return{growth=1000}end
+        """)
+        l.execute("""
+        api.scan();local p=remote.progress
+        assert(p.trees==2 and p.ready==0 and p.growing==2)
+        assert(p.timing_samples==2 and p.remaining_avg_s==650)
+        assert(p.remaining_min_s==300 and p.remaining_max_s==1000)
+        """)
+    def test_access_health_uses_world_access_and_recovers_after_permission_returns(self):
+        l=load();l.execute("""
+        remote.healthKnown={}
+        function remote:healthState(n,code,detail,extra)self.healthKnown[n]={code=code,detail=detail}end
+        function farm:hasAccess()return 0 end
+        api.scan();assert(remote.healthKnown.FARM.code=='no_access')
+        function farm:hasAccess()return 2 end
+        api.scan();assert(remote.healthKnown.FARM.code=='ok')
+        """)
+
+    def test_door_health_marks_five_completed_failures_then_clears_on_success(self):
+        l=load("""
+        remote.healthKnown={};doorReports={}
+        function remote:healthState(n,code,detail,extra)
+         self.healthKnown[n]={code=code};doorReports[#doorReports+1]={code=code,attempts=extra and extra.attempts}
+        end
+        local warp=bot.warp;local tries=0
+        function bot:warp(n,door)
+         if n=='FARM'then tries=tries+1;farm:getTile(4,4).fg=tries<=5 and 6 or 0 end
+         return warp(self,n,door)
+        end
+        """)
+        l.execute("""
+        local red=false;for _,r in ipairs(doorReports)do if r.code=='door_failed'then assert(r.attempts>=5);red=true end end
+        assert(red and remote.healthKnown.FARM.code=='ok')
+        """)
+
     def test_home_cleanup_hits_once_per_tile_per_sweep_including_background(self):
         l=load();l.execute("""
         -- Grounded home selection synchronizes /home before setting up leftovers.
