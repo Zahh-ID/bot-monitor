@@ -63,6 +63,7 @@ function bot:say(text)
  if recovering then message('Recovering (1 hour left)')end
 end
 ctx={bot=bot,now=function()return clock end,
+ arrival=function()if bot.status==1 and world~='EXIT'and not arrivalPending then return world end end,
  warp=function(n)bot:warp(n)end,
  checkpoint=function()
   if onCheckpoint then onCheckpoint()end
@@ -86,11 +87,16 @@ def load():
 
 
 class AutoCureTests(unittest.TestCase):
-    def test_normal_status_check_runs_every_ten_minutes(self):
+    def test_normal_status_check_only_on_confirmed_world_changes(self):
         l=load();l.execute("""
         malady=nil;assert(not cure:check());local n=#actions
         clock=599999;assert(not cure:check()and #actions==n)
-        clock=600000;assert(not cure:check()and #actions==n+1)
+        clock=600000;assert(not cure:check()and #actions==n)
+        world='NEXT';arrivalPending=true;assert(not cure:check()and #actions==n)
+        world='EXIT';arrivalPending=false;assert(not cure:check()and #actions==n)
+        world='NEXT';assert(not cure:check()and #actions==n+1)
+        assert(not cure:check()and #actions==n+1)
+        world='FARM';assert(not cure:check()and #actions==n+2)
         """)
     def test_only_requested_maladies_start_cure(self):
         for name,wanted in [('Gem Cuts',True),('Torn Punching Muscle',True),('Brainworms',False),(None,False)]:
@@ -115,7 +121,7 @@ class AutoCureTests(unittest.TestCase):
         assert(#enters==3 and enters[1][3]==3 and enters[1][4]==52)
         assert(enters[2][2]=='WATER'and enters[2][3]==28 and enters[2][4]==35)
         assert(enters[3][3]==9 and enters[3][4]==52 and enters[3][5]==1)
-        world='FARM';bot.x=10;bot.y=10;clock=clock+600000
+        world='FARM';bot.x=10;bot.y=10
         assert(cure:check());cure:run()
         local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
         assert(warps==2 and bot.auto_fish==nil)
@@ -143,11 +149,35 @@ class AutoCureTests(unittest.TestCase):
         l=load();l.execute("""
         assert(cure:check());local disconnected=false
         function onWait()
-         if world=='WATER'and not disconnected then bot.status=26;disconnected=true end
+         if world=='WATER'and bot.x==36 and not disconnected then bot.status=26;disconnected=true end
         end
         cure:run();assert(disconnected and bot.x==73 and bot.y==26)
         local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
         assert(warps==2)
+        """)
+
+    def test_expected_subserver_reconnects_do_not_restart_cure(self):
+        l=load();l.execute("""
+        assert(cure:check());local enter=bot.enter;local warp=bot.warp;local pending;local transfers=0
+        function bot:warp(n)
+         warp(self,n);pending={world=world,x=self.x,y=self.y}
+         self.status=26;world='EXIT';self.x=0;self.y=0
+        end
+        function bot:enter(pass)
+         enter(self,pass)
+         pending={world=world,x=self.x,y=self.y}
+         self.status=26;world='EXIT';self.x=0;self.y=0
+        end
+        function onCheckpoint()
+         if pending then
+          world=pending.world;bot.x=pending.x;bot.y=pending.y
+          bot.status=1;pending=nil;transfers=transfers+1
+         end
+        end
+        cure:run();assert(transfers==4 and bot.x==73 and bot.y==26)
+        local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
+        assert(warps==1,'expected subserver handoff restarted the cure route')
+        for _,s in ipairs(logs)do assert(not s:find('Restarting',1,true))end
         """)
 
     def test_missing_path_restarts_whole_route(self):
@@ -227,7 +257,7 @@ class AutoCureTests(unittest.TestCase):
         function bot:enter(pass)
          local returning=world=='WATER'
          enter(self,pass)
-         if returning then self.x=28;self.y=35;arrival=clock+1700 end
+         if returning then self.x=28;self.y=35;arrival=clock+4500 end
         end
         function bot:getPath(x,y)
          assert(not arrival,'path checked before portal position synchronized')

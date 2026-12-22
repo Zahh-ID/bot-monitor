@@ -1,8 +1,7 @@
 -- AUTO_CURE BPJS route adapted for managed root rotation. No Auto Fish control.
 return function(ctx)
  local bot=ctx.bot
- local self={nextCheck=0,routing=false}
- local CHECK_MS=600000 -- normal farming: once every 10 minutes
+ local self={routing=false}
  local reading,status
  local restart={}
  local function restartRoute(reason)
@@ -33,7 +32,9 @@ return function(ctx)
   if self.routing then
    bot.auto_collect=false
    ctx.phase('curing')
-   if offline then restartRoute('native reconnect')end
+   -- Entering a portal can legitimately disconnect/reconnect to a subserver.
+   -- Only a disconnect outside an expected handoff restarts the route.
+   if offline and not self.transit then restartRoute('unexpected native reconnect')end
   end
  end
  local function here()
@@ -61,10 +62,13 @@ return function(ctx)
   return status
  end
  function self:check()
-  if self.routing or ctx.now()<self.nextCheck then return false end
-  self.nextCheck=ctx.now()+CHECK_MS
+  if self.routing or self.checking then return false end
+  local destination=ctx.arrival()
+  if not destination or destination==self.lastCheckedWorld then return false end
+  -- The caller exposes only fully synchronized arrivals, not EXIT/retries.
+  self.lastCheckedWorld=destination;self.checking=true
   local st=statusCheck()
-  self.nextCheck=ctx.now()+CHECK_MS
+  self.checking=false
   if not st then return false end
   self.lastStatus=st
   return cures[st.malady]==true and not st.recovering
@@ -125,7 +129,9 @@ return function(ctx)
   local stableAt,lastX,lastY
   while true do
    guard()
-   if here()==world and readable()then
+   local handoff=self.transit
+   local oldPosition=handoff and bot.x==handoff.fromX and bot.y==handoff.fromY and(bot.x~=x or bot.y~=y)
+   if here()==world and readable()and not oldPosition then
     if bot.x~=lastX or bot.y~=lastY then
      lastX,lastY=bot.x,bot.y;stableAt=ctx.now()
     end
@@ -134,6 +140,7 @@ return function(ctx)
    wait(1000)
   end
   waitAt(world,x,y)
+  self.transit=nil
  end
  local function walkX(world,y,toX,free,stepMs)
   stepMs=stepMs or 300
@@ -153,9 +160,10 @@ return function(ctx)
    waitAt(world,nextX,y);verifiedX=nextX
   end
  end
- local function door(world,x,y,pass)
+ local function door(world,x,y,pass,toWorld,toX,toY)
   while true do
    waitAt(world,x,y)
+   self.transit={world=toWorld,x=toX,y=toY,fromWorld=world,fromX=x,fromY=y}
    if pass then bot:enter(pass)else bot:enter()end
    wait(300)
    if here()~=world or bot.x~=x or bot.y~=y then return end
@@ -167,14 +175,15 @@ return function(ctx)
   guard()
   while here()==''or here()=='EXIT'do wait(1000)end
   while ctx.now()<(self.lastWarp or -10000)+10000 do wait(1000)end
-  guard();ctx.warp('BPJS');self.lastWarp=ctx.now()
+  guard();self.transit={world='BPJS',x=2,y=52,fromWorld=here(),fromX=bot.x,fromY=bot.y}
+  ctx.warp('BPJS');self.lastWarp=ctx.now()
   arrive('BPJS',2,52)
-  walkX('BPJS',52,3);door('BPJS',3,52)
+  walkX('BPJS',52,3);door('BPJS',3,52,nil,'WATER',37,35)
   arrive('WATER',37,35)
-  walkX('WATER',35,28);door('WATER',28,35)
+  walkX('WATER',35,28);door('WATER',28,35,nil,'BPJS',5,52)
   arrive('BPJS',5,52)
   ctx.log('BPJS 5,52 -> 9,52: verified single-tile moves, 1 second each')
-  walkX('BPJS',52,9,true,1000);door('BPJS',9,52,1)
+  walkX('BPJS',52,9,true,1000);door('BPJS',9,52,1,'BPJS',62,29)
   arrive('BPJS',62,29)
   waitAt('BPJS',73,26)
   ctx.log('At BPJS 73,26; waiting for cure')
@@ -192,12 +201,13 @@ return function(ctx)
   bot.auto_collect=false
   ctx.log('Cure route: '..tostring(self.lastStatus and self.lastStatus.name))
   while true do
+   self.transit=nil
    local ok,err=pcall(route)
    if ok then break end
    if err~=restart then self.routing=false;self:close();error(err,0)end
    ctx.log('Restarting BPJS cure route: '..tostring(self.restartReason))
   end
-  self.routing=false;self.nextCheck=ctx.now()+CHECK_MS
+  self.routing=false;self.lastCheckedWorld=here()
  end
  function self:close()removeEvent(Event.game_message)end
  return self

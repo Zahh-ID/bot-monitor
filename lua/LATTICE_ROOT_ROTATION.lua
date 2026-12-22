@@ -53,14 +53,17 @@ end
 -- Native action/movement delays are milliseconds. Event waits use the same
 -- whole-second API calls as BUILD_SOIL_FARM; fractional listenEvents calls
 -- must not be mistaken for elapsed time or a dispatched server response.
-local function pause(ms)
- sleep(math.max(ms,1));elapsed=elapsed+math.max(ms,1);if REMOTE then REMOTE:advance(math.max(ms,1))end
- if not curing and REMOTE.visitAction then error(visitInterrupt,0)end
+local function checkCureArrival()
  if cureMonitor and not curing and cureMonitor:check()then
   bot.auto_collect=false
   REMOTE:releaseRoot() -- release all reserved plots before any cure-route movement
   error(cureInterrupt,0) -- unwind the old action; never resume it in BPJS
  end
+end
+local function pause(ms)
+ sleep(math.max(ms,1));elapsed=elapsed+math.max(ms,1);if REMOTE then REMOTE:advance(math.max(ms,1))end
+ if not curing and REMOTE.visitAction then error(visitInterrupt,0)end
+ checkCureArrival()
 end
 local function native(kind)
  local value=bot:getInterval(intervals[kind])
@@ -156,7 +159,7 @@ local function enter(n,door)
  end
  if synced==n and present(n)then
   local t=tile(bot.x,bot.y)
-  if t and(door==""or t.fg~=6)then return end
+  if t and(door==""or t.fg~=6)then checkCureArrival();if present(n)then return end end
  end
  local previousPhase=REMOTE.phase or"idle"
  local exitSince
@@ -171,7 +174,7 @@ local function enter(n,door)
   if complete then
    REMOTE:setPhase("world_sync")
    pause(2000)
-   if ready()then synced=n;arrivalEpoch=arrivalEpoch+1;entryFailures[n]=0;clearHealth(n,"door_failed");log("World ready: "..n);REMOTE:setPhase(previousPhase);return end
+   if ready()then synced=n;arrivalEpoch=arrivalEpoch+1;entryFailures[n]=0;clearHealth(n,"door_failed");log("World ready: "..n);REMOTE:setPhase(previousPhase);checkCureArrival();if present(n)then return end end
   end
   local current=name()
   local atTarget=present(n)
@@ -837,7 +840,7 @@ local function home()
    if elapsed-stableAt>=2000 then
     if homeWorld~=n then homeStand=nil end
     homeWorld=n;expected={world=n,door=""};synced=n;arrivalEpoch=arrivalEpoch+1
-    log("Home ready: "..n);collectOn();REMOTE:setPhase("pnb");return
+    log("Home ready: "..n);checkCureArrival();if present(n)then collectOn();REMOTE:setPhase("pnb");return end
    end
   else
    REMOTE:setPhase("going_home")
@@ -1279,6 +1282,7 @@ local function run()
  initialize();bot.auto_reconnect=true
  assert(ROTATION_CURE_FACTORY,'Run the updated combined root-rotation runner (Auto Cure module missing)')
  cureMonitor=ROTATION_CURE_FACTORY({bot=bot,now=function()return elapsed end,
+  arrival=function()local n=name();if online()and n~=""and n~="EXIT"and synced==n and tile(bot.x,bot.y)then return n end end,
   checkpoint=function()REMOTE:checkpoint();waitOnline()end,
   phase=function(p)REMOTE:setPhase(p)end,log=log,
   warp=function(n)
