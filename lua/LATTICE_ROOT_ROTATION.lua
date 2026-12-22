@@ -26,6 +26,8 @@ local supported={
 local FARM,FARM_DOOR,position,stand,currentFarmIndex,botIndex
 local visitQueue,visitFilling,seedStockEmpty
 local elapsed=0
+local cureMonitor,curing
+local cureInterrupt={}
 local expected,synced,warpAt=nil,nil,-10000
 local arrivalEpoch=0
 local treePairs={}
@@ -41,7 +43,14 @@ local function note(s)if s~=lastNote then lastNote=s;log(s)end end
 -- Native action/movement delays are milliseconds. Event waits use the same
 -- whole-second API calls as BUILD_SOIL_FARM; fractional listenEvents calls
 -- must not be mistaken for elapsed time or a dispatched server response.
-local function pause(ms)sleep(math.max(ms,1));elapsed=elapsed+math.max(ms,1);if REMOTE then REMOTE:advance(math.max(ms,1))end end
+local function pause(ms)
+ sleep(math.max(ms,1));elapsed=elapsed+math.max(ms,1);if REMOTE then REMOTE:advance(math.max(ms,1))end
+ if cureMonitor and not curing and cureMonitor:check()then
+  bot.auto_collect=false
+  REMOTE:releaseRoot() -- release all reserved plots before any cure-route movement
+  error(cureInterrupt,0) -- unwind the old action; never resume it in BPJS
+ end
+end
 local function native(kind)
  local value=bot:getInterval(intervals[kind])
  assert(type(value)=="number"and value>=0,"Native interval unavailable: "..kind)
@@ -1199,13 +1208,37 @@ local function run()
  CONFIG.pack_storage.world=CONFIG.pack_storage.world:upper()
  assert(CONFIG.seed_store_at>=CONFIG.seed_reserve+CONFIG.seed_store_batch and CONFIG.seed_store_at<=200,"Invalid seed thresholds")
  initialize();bot.auto_reconnect=true
+ assert(ROTATION_CURE_FACTORY,'Run the updated combined root-rotation runner (Auto Cure module missing)')
+ cureMonitor=ROTATION_CURE_FACTORY({bot=bot,now=function()return elapsed end,
+  checkpoint=function()REMOTE:checkpoint();waitOnline()end,
+  phase=function(p)REMOTE:setPhase(p)end,log=log,
+  warp=function(n)
+   while elapsed-warpAt<math.max(10000,native("warp"))do
+    REMOTE:checkpoint();waitOnline();pause(1000)
+   end
+   REMOTE:checkpoint();waitOnline();bot:warp(n);warpAt=elapsed
+  end,
+  wait=function(ms)
+   if ms>=1000 then listenEvents(ms/1000)else sleep(ms)end
+   elapsed=elapsed+ms;REMOTE:advance(ms)
+  end})
  for _,key in ipairs({"auto_farm","auto_plant","auto_harvest","auto_transfer","rotation"})do
   pcall(function()if bot[key]then bot[key].enabled=false end end)
  end
  log("Starting rotation at farm "..currentFarmIndex.."/"..#CONFIG.farms.."; shared plots; home PNB for every block and every bot; worker "..position)
  while true do
-  if farmPass()then nextFarm()end
-  pause(100)
+  local ok,err=xpcall(function()
+   if farmPass()then nextFarm()end
+   pause(100)
+  end,function(e)if e==cureInterrupt then return e end;return debug.traceback(e,2)end)
+  if not ok then
+   if err~=cureInterrupt then cureMonitor:close();error(err,0)end
+   curing=true;expected=nil;synced=nil
+   cureMonitor:run()
+   visitQueue=nil;visitFilling=nil -- fresh tile data and reservations after returning
+   farm()
+   curing=false
+  end
  end
 end
 if rawget(_G,"LATTICE_ROTATION_TEST")then

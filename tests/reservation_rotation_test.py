@@ -62,6 +62,36 @@ def load():
     return l
 
 class DraftRotationTests(unittest.TestCase):
+    def test_cure_interrupt_releases_work_and_resumes_farm_with_fresh_reservation(self):
+        l=load();l.execute("""
+        local cured,reacquired,closed=false,false,false
+        local reserve=remote.reserveWork
+        function remote:reserveWork(...)
+         if cured then
+          assert(current==farm and not self.work,'old work reused after cure')
+          reacquired=true;error('TEST_CURE_COMPLETE')
+         end
+         return reserve(self,...)
+        end
+        ROTATION_CURE_FACTORY=function(ctx)
+         local triggered=false
+         return{
+          check=function()
+           if not triggered and remote.work then triggered=true;return true end
+           return false
+          end,
+          run=function()
+           assert(not remote.work and not next(remote.owned),'reservations retained before cure trip')
+           current=makeWorld('BPJS');bot.x=73;bot.y=26;cured=true
+          end,
+          close=function()closed=true end}
+        end
+        bot.auto_fish=setmetatable({},{__newindex=function()error('must not enable Auto Fish')end})
+        local ok,err=pcall(api.run)
+        assert(not ok and tostring(err):find('TEST_CURE_COMPLETE',1,true))
+        assert(cured and reacquired and closed and current==farm)
+        """)
+
     def test_complete_tree_root_replant_flow_only_acts_on_owned_tiles(self):
         l=load();l.execute("""
         local done=false

@@ -111,7 +111,7 @@ For the real Mongo tile-reservation test, set `RUN_RESERVATION_MONGO_TESTS=1` an
 
 ### Upgrade to v2
 
-Wait for the pushed deployment to become ready, stop the previous worker scripts, and replace each with a newly downloaded `ROOT_ROTATION_MANAGED.lua`. Startup identifies `Runner 2026-12-20.11`. The worker endpoint rejects v1; no mixing of old root-only scripts and v2 tile workers is supported. Reexecution creates a new runtime session: the old session record may retain its existing 90-second grace, and registration retries automatically without changing the bot's native connection. No database wipe or token change is required.
+Wait for the pushed deployment to become ready, stop the previous worker scripts, and replace each with a newly downloaded `ROOT_ROTATION_MANAGED.lua`. Startup identifies `Runner 2026-12-22.2`. The worker endpoint rejects v1; no mixing of old root-only scripts and v2 tile workers is supported. Reexecution creates a new runtime session: the old session record may retain its existing 90-second grace, and registration retries automatically without changing the bot's native connection. No database wipe or token change is required.
 
 Home travel retries `/home` after five seconds while online outside EXIT, including incomplete or missing maps. Complete map validation gates PNB only. All configured farms and seed/pack destinations are rejected as home. Reports distinguish `going_home`, `home_sync` and `pnb`. Repeated synchronized PNB checks validate live positions and target tiles without rebuilding the full map table on every action.
 
@@ -132,3 +132,11 @@ Tile readiness accepts native userdata collections implementing `__pairs`, match
 Reconnect movement follows the existing GAUT/Wheat approach: a completed world resynchronization invalidates the previously submitted native path, even if the world name stayed the same. The next guarded movement recomputes and submits one fresh path from the actual position. Farm movement rechecks its live tile reservation throughout the wait; a released claim is reacquired by the scheduler instead of being reused. Normal place/hit intervals are unchanged, with no manual `connect`/`disconnect` calls. Native-path stalls use the existing Fertile-style two-second inactivity check and emit the actual position/target.
 
 The shared action bar offers **Start all**, **Pause all**, **Resume all** and **Stop all** on every dashboard tab, including Bots. Command delivery, recent controls and workspace event lists show only their five newest entries; the admin API applies the same display limit. Worker command delivery and stored history are not truncated by this display cap. This dashboard change does not require a Lua runner update.
+
+## Auto Cure during root rotation
+
+The combined runner includes `lua/auto-cure.lua`, synced from `automation/malady/ROTATION_AUTO_CURE.lua`. Every 30 seconds it reads the bot's `/status` reply. Gem Cuts and Torn Punching Muscle trigger a cure trip unless Recovering is active. Collection is disabled and all plot/root reservations are released before departing. The interrupted operation is unwound, so an old farm/PNB action cannot execute in BPJS.
+
+Each trip verifies BPJS `(2,52)` → `(3,52)` enter → WATER `(37,35)` → `(28,35)` enter → BPJS `(5,52)` → `(9,52)` using single-tile `moveTo` → `enter(1)` → `(62,29)` → path to `(73,26)`. Misplaced arrivals are corrected with a reachable path; moves advance only after the previous position is confirmed. Disconnects restart the verified route after native reconnect. Collection remains off throughout the route and cure wait; the dashboard phase is `curing`.
+
+Someone at the destination must perform the cure. The worker checks `/status` every 20 seconds until neither target malady remains, then returns through the assigned farm door, restores normal farm collection, rescans the plots and obtains fresh reservations. Auto Fish is never enabled. Control checkpoints remain active during route waits; offline HTTP remains suspended. The original standalone `AUTO_CURE.lua` is unchanged and should not be run alongside this integrated runner on the same bot.

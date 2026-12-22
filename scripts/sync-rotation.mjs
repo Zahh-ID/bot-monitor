@@ -1,1 +1,5 @@
-import{readFile,writeFile}from'node:fs/promises';const src=new URL('../../../automation/harvestpnb/LATTICE_ROOT_ROTATION.lua',import.meta.url);const dest=new URL('../lua/LATTICE_ROOT_ROTATION.lua',import.meta.url);await writeFile(dest,await readFile(src,'utf8'),'utf8');console.log('Updated bundled rotation from canonical workspace script');
+import{readFile,writeFile}from'node:fs/promises';
+for(const[source,target]of[['harvestpnb/LATTICE_ROOT_ROTATION.lua','LATTICE_ROOT_ROTATION.lua'],['malady/ROTATION_AUTO_CURE.lua','auto-cure.lua']]){
+ await writeFile(new URL('../lua/'+target,import.meta.url),await readFile(new URL('../../../automation/'+source,import.meta.url),'utf8'),'utf8');
+}
+console.log('Updated bundled rotation and Auto Cure from canonical workspace scripts');
