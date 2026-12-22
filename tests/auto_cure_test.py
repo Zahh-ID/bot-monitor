@@ -192,5 +192,48 @@ class AutoCureTests(unittest.TestCase):
         assert(warps==2 and checked)
         """)
 
+    def test_bpjs_5_to_9_uses_confirmed_single_moves_one_second_apart(self):
+        l=load();l.execute("""
+        assert(cure:check());local move=bot.moveTo;local path=bot.getPath
+        local moved,lastAt={},nil
+        function bot:getPath(x,y)
+         assert(not(world=='BPJS'and self.y==52 and self.x>=5 and self.x<9),
+          'corridor must use verified moveTo steps instead of pathfinding')
+         return path(self,x,y)
+        end
+        function bot:moveTo(dx,dy)
+         assert(world=='BPJS'and self.y==52 and dx==1 and dy==0)
+         assert(not pendingStep,'corridor advanced before confirmation')
+         if lastAt then assert(clock-lastAt>=1000)end
+         lastAt=clock;moved[#moved+1]=self.x
+         -- Native arrival takes 600ms: the old 300ms wait was insufficient.
+         pendingStep={x=self.x+1,y=52,at=clock+600}
+        end
+        cure:run()
+        assert(#moved==4 and moved[1]==5 and moved[2]==6 and moved[3]==7 and moved[4]==8)
+        assert(bot.x==73 and bot.y==26)
+        """)
+
+    def test_water_return_waits_for_coordinate_sync_before_path_correction(self):
+        l=load();l.execute("""
+        assert(cure:check());local enter=bot.enter;local path=bot.getPath
+        local arrival
+        function bot:enter(pass)
+         local returning=world=='WATER'
+         enter(self,pass)
+         if returning then self.x=28;self.y=35;arrival=clock+1700 end
+        end
+        function bot:getPath(x,y)
+         assert(not arrival,'path checked before portal position synchronized')
+         return path(self,x,y)
+        end
+        function onWait()
+         if arrival and clock>=arrival then bot.x=5;bot.y=52;arrival=nil end
+        end
+        cure:run();assert(bot.x==73 and bot.y==26)
+        local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
+        assert(warps==1,'coordinate synchronization triggered an unnecessary restart')
+        """)
+
 
 if __name__=='__main__':unittest.main()

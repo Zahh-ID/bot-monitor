@@ -12,9 +12,9 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
- self.version='2026-12-22.3'
+ self.version='2026-12-22.4'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-22.3; tile reservations v2; home PNB; Auto Cure; HTTP suspended offline')
+ log('Runner 2026-12-22.4; tile reservations v2; home PNB; Auto Cure; HTTP suspended offline')
  function self:advance(ms)self.elapsed=self.elapsed+math.max(1,ms)end
  function self:wait(ms)sleep(ms);self:advance(ms)end
  function self:request(action,extra)

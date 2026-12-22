@@ -119,9 +119,23 @@ return function(ctx)
   end
  end
  local function arrive(world,x,y)
-  waitAt(world,x,y);wait(2000);waitAt(world,x,y)
+  -- A portal can update the world name before its new coordinates. Do not
+  -- attempt correction/path validation against the previous world's position.
+  local stableAt,lastX,lastY
+  while true do
+   guard()
+   if here()==world and readable()then
+    if bot.x~=lastX or bot.y~=lastY then
+     lastX,lastY=bot.x,bot.y;stableAt=ctx.now()
+    end
+    if ctx.now()-stableAt>=2000 then break end
+   else stableAt=nil;lastX=nil;lastY=nil end
+   wait(1000)
+  end
+  waitAt(world,x,y)
  end
- local function walkX(world,y,toX,free)
+ local function walkX(world,y,toX,free,stepMs)
+  stepMs=stepMs or 300
   local verifiedX=bot.x
   while true do
    waitAt(world,verifiedX,y)
@@ -132,7 +146,7 @@ return function(ctx)
     waitAt(world,verifiedX,y)
     if free then bot:moveTo(dx,0)
     elseif dx==1 then bot:moveRight(1)else bot:moveLeft(1)end
-    wait(300)
+    wait(stepMs)
     if here()==world and bot.x==verifiedX and bot.y==y then wait(1000)end
    until here()~=world or bot.x~=verifiedX or bot.y~=y
    waitAt(world,nextX,y);verifiedX=nextX
@@ -158,7 +172,8 @@ return function(ctx)
   arrive('WATER',37,35)
   walkX('WATER',35,28);door('WATER',28,35)
   arrive('BPJS',5,52)
-  walkX('BPJS',52,9,true);door('BPJS',9,52,1)
+  ctx.log('BPJS 5,52 -> 9,52: verified single-tile moves, 1 second each')
+  walkX('BPJS',52,9,true,1000);door('BPJS',9,52,1)
   arrive('BPJS',62,29)
   waitAt('BPJS',73,26)
   ctx.log('At BPJS 73,26; waiting for cure')
