@@ -45,6 +45,61 @@ def load():
     lua.execute("client=factory({url='http://localhost:3200',token='test-token'})")
     return lua
 class ClientTests(unittest.TestCase):
+    def test_offline_requests_and_forced_sync_never_touch_http_or_world(self):
+        l=load();l.execute("""
+        client:initialConfig();local n=#requests
+        bot.status=26
+        function bot:getWorld()error('offline HTTP must not inspect native world')end
+        for i=1,1000 do
+         client:advance(100)
+         assert(not client:sync(true))
+         assert(not client:request('register'))
+        end
+        assert(#requests==n and not client.healthy)
+        """)
+
+    def test_offline_startup_yields_without_registering_until_reconnect(self):
+        l=load();l.execute("""
+        bot.status=26;local sleeps=0
+        function onSleep(ms)
+         assert(ms==1000)
+         sleeps=sleeps+1;assert(#requests==0)
+         if clock>=10000 then bot.status=1 end
+        end
+        client:initialConfig()
+        assert(sleeps==10 and requests[1].action=='register')
+        """)
+
+    def test_disconnect_during_registration_backoff_suspends_retry(self):
+        l=load();l.execute("""
+        local original=response;local registrations=0
+        function response(action,p)
+         if action=='register'then
+          registrations=registrations+1
+          if registrations==1 then bot.status=26;return 503,{error='retry'}end
+         end
+         return original(action,p)
+        end
+        function onSleep()
+         assert(#requests==1)
+         if clock>=10000 then bot.status=1 end
+        end
+        client:initialConfig();assert(registrations==2 and clock>=10000)
+        """)
+
+    def test_disconnect_while_paused_suspends_polling_until_reconnect(self):
+        l=load();l.execute("""
+        client:initialConfig();server.mode='paused';client:advance(3000);client:sync(true)
+        local before
+        function onSleep(ms)
+         if not before then bot.status=26;before=#requests;return end
+         assert(#requests==before and ms==1000)
+         if clock>=5000 then bot.status=1;server.mode='running';onSleep=nil end
+        end
+        client:checkpoint()
+        assert(client.mode=='running' and client.healthy and clock>=5000)
+        """)
+
     def test_json_roundtrip(self):
         l=load();j=l.globals().JSON
         for value in [{'x':'a\n\t"\\😀','b':False,'n':42},[1,2,{'s':'hello'}]]:

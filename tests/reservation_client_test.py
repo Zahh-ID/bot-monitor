@@ -97,9 +97,23 @@ class DraftClientTests(unittest.TestCase):
     def test_expired_lease_is_not_used_after_stall(self):
         l=load();l.execute("client:reserveWork('TEST',8622,'plant',tiles,200,0);client:advance(40000);assert(not client:authorizeTile('TEST',1,1,'plant'))")
     def test_disconnect_and_world_change_release_all_unused_positions(self):
-        for code in ("bot.status=26", "function bot:getWorld()return{name='STORE'}end"):
+        for code in ("function bot:getWorld()return{name='STORE'}end",):
             with self.subTest(change=code):
                 l=load();l.execute("client:reserveWork('TEST',8622,'plant',tiles,200,0);"+code+";client:checkpoint();assert(client.work==nil);local seen=false;for _,r in ipairs(requests)do if r.action=='release_work'then seen=true end end;assert(seen)")
+    def test_offline_revokes_work_without_http_and_resyncs_before_reuse(self):
+        l=load();l.execute("""
+        client:reserveWork('TEST',8622,'plant',tiles,200,0)
+        local n=#requests;bot.status=26;local sleeps=0
+        function onSleep()
+         sleeps=sleeps+1
+         assert(#requests==n and client.work==nil and not client.healthy)
+         if sleeps==10 then bot.status=1 end
+        end
+        client:checkpoint()
+        assert(sleeps==10 and client.work==nil and client.healthy)
+        assert(#requests==n+1 and requests[#requests].action=='sync')
+        assert(not client:authorizeTile('TEST',1,1,'plant'))
+        """)
     def test_failed_release_never_keeps_local_permission(self):
         l=load();l.execute("client:reserveWork('TEST',8622,'plant',tiles,200,0);server.fail=true;client:releaseWork();assert(client.work==nil and not client:authorizeTile('TEST',1,1,'plant'))")
     def test_lost_reservation_reply_reuses_id(self):

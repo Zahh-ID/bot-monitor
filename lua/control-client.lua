@@ -12,12 +12,15 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
- self.version='2026-12-21.2'
+ self.version='2026-12-22.1'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-21.2; tile reservations v2; all blocks home PNB; native HTTP retry limits active')
+ log('Runner 2026-12-22.1; tile reservations v2; all blocks home PNB; HTTP suspended offline')
  function self:advance(ms)self.elapsed=self.elapsed+math.max(1,ms)end
  function self:wait(ms)sleep(ms);self:advance(ms)end
  function self:request(action,extra)
+  -- Game reconnect must not create HTTP clients, serialize payloads or retry
+  -- requests. Claims abandoned offline expire server-side instead.
+  if bot.status~=BotStatus.online then self.healthy=false;return nil,'bot offline; HTTP suspended',0 end
   if self.inFlight then return nil,'HTTP request already pending',0 end
   if self.elapsed<self.retryAt then return nil,self.retryError or'HTTP retry backoff',0 end
   local payload={protocol='bountiful-root-rotation/v2',action=action,bot_index=self.index,instance=self.instance,session=self.session,generation=self.generation}
@@ -66,6 +69,7 @@ return function(options)
   return r
  end
  function self:sync(force)
+  if bot.status~=BotStatus.online then self.healthy=false;return false end
   if not self.session then return false end
   if self.elapsed<self.nextSyncAllowed or self.elapsed<self.retryAt then return self.healthy end
   if not force and self.elapsed<self.nextPoll then return self.healthy end
@@ -96,12 +100,24 @@ return function(options)
   local c=self.claim;self.claim=nil
   if c and self.session then self:request('release',{resource=c.resource,token=c.token})end
  end
+ function self:waitOnline()
+  if bot.status==BotStatus.online then return end
+  self.healthy=false;self.phase='connecting'
+  self:releaseRoot() -- local revocation; request() cannot send while offline
+  self.pendingClaim=nil;self.pendingWork=nil
+  log('Offline; HTTP suspended; waiting for native reconnect')
+  repeat bot.auto_collect=false;self:wait(1000)until bot.status==BotStatus.online
+  self.nextPoll=0;self.nextSyncAllowed=0
+  log('Online; resuming dashboard sync')
+ end
  function self:checkpoint()
   if self.busy then return end
   self.busy=true
+  self:waitOnline()
   if not self.session then
    self:releaseRoot()
    while not self.session do
+    self:waitOnline()
     local r,err=self:request('register',{name=bot.name,runner_version=self.version})
     if r then self.session=r.session;self:accept(r);self.nextPoll=0;self.nextSyncAllowed=0;log('Registered bot '..self.index..'; dashboard mode='..self.mode)
     else if err~=self.lastError then log('Bot '..self.index..' ('..tostring(bot.name)..'): '..tostring(err)..'; retry in '..math.ceil(math.max(1000,self.retryAt-self.elapsed)/1000)..'s');self.lastError=err end;self:wait(math.max(1000,self.retryAt-self.elapsed))end
@@ -109,6 +125,7 @@ return function(options)
   end
   self:sync(false)
   while self.mode~='running'or not(self.remoteConfig and self.remoteConfig.enabled)do
+   self:waitOnline()
    self:releaseRoot();bot.auto_collect=false
    self.phase=self.mode=='stopped'and'stopped'or'paused'
    if self.currentCommand then self.acks[#self.acks+1]={id=self.currentCommand._id,status='completed',detail=self.phase..'; connection left online'};self.currentCommand=nil;self.nextPoll=0 end

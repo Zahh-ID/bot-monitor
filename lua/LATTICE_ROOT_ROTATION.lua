@@ -79,7 +79,7 @@ local function waitOnline()
  while not online()do
   if REMOTE then REMOTE:setPhase("connecting");REMOTE:checkpoint()end
   reconnected=true;bot.auto_collect=false;synced=nil
-  note("Waiting for native reconnect");pause(100)
+  note("Waiting for native reconnect");pause(1000)
  end
  if reconnected then warpAt=elapsed end -- let native login/world initialization settle before another warp
 end
