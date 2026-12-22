@@ -11,10 +11,18 @@ bot={status=1,x=10,y=10,auto_collect=true}
 function addEvent(k,f)hooks[k]=f end
 function removeEvent(k)hooks[k]=nil end
 function bot:getWorld()return{name=world,getTile=function()return{fg=0,bg=0}end}end
-function bot:getPath(x,y)return{{x=x,y=y}}end
+function bot:getPath(x,y)
+ local path={};local px,py=self.x,self.y
+ while px~=x do px=px+(px<x and 1 or -1);path[#path+1]={x=px,y=py}end
+ while py~=y do py=py+(py<y and 1 or -1);path[#path+1]={x=px,y=py}end
+ return path
+end
 function bot:findPath(x,y)
  assert(self.status==1 and not self.auto_collect)
- actions[#actions+1]={'path',world,x,y};self.x=x;self.y=y
+ assert(math.max(math.abs(x-self.x),math.abs(y-self.y))==1,'must send one adjacent path step')
+ assert(not pendingStep,'next step sent before previous arrival confirmed')
+ actions[#actions+1]={'path',world,x,y}
+ if asyncSteps then pendingStep={x=x,y=y,at=clock+600}else self.x=x;self.y=y end
 end
 function bot:warp(n)
  assert(self.status==1 and not self.auto_collect and n=='BPJS')
@@ -62,6 +70,7 @@ ctx={bot=bot,now=function()return clock end,
  end,
  wait=function(ms)
   assert(ms<=1000);clock=clock+ms;assert(clock<180000,'cure stalled')
+  if pendingStep and clock>=pendingStep.at then bot.x=pendingStep.x;bot.y=pendingStep.y;pendingStep=nil end
   if onWait then onWait(ms)end
  end,
  phase=function(p)phase=p end,log=function(s)logs[#logs+1]=s end}
@@ -133,6 +142,54 @@ class AutoCureTests(unittest.TestCase):
         cure:run();assert(disconnected and bot.x==73 and bot.y==26)
         local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
         assert(warps==2)
+        """)
+
+    def test_missing_path_restarts_whole_route(self):
+        l=load();l.execute("""
+        assert(cure:check());local path=bot.getPath;local rejected=false
+        function bot:getPath(x,y)
+         if x==73 and y==26 and not rejected then rejected=true;return{}end
+         return path(self,x,y)
+        end
+        cure:run();assert(rejected and bot.x==73 and bot.y==26)
+        local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
+        assert(warps==2)
+        """)
+
+    def test_async_path_confirms_each_detour_step_before_next(self):
+        l=load();l.execute("""
+        assert(cure:check());asyncSteps=true;local path=bot.getPath
+        function bot:getPath(x,y)
+         if self.x==62 and self.y==29 and x==73 and y==26 then
+          local result={{x=61,y=29},{x=61,y=28}}
+          for px=62,73 do result[#result+1]={x=px,y=28}end
+          result[#result+1]={x=73,y=27};result[#result+1]={x=73,y=26}
+          return result
+         end
+         return path(self,x,y)
+        end
+        cure:run();assert(bot.x==73 and bot.y==26 and not pendingStep)
+        local paths={};for _,a in ipairs(actions)do if a[1]=='path'then paths[#paths+1]=a end end
+        assert(paths[1][3]==61 and paths[1][4]==29)
+        assert(paths[2][3]==61 and paths[2][4]==28)
+        """)
+
+    def test_path_blocked_between_nodes_restarts_before_sending_blocked_step(self):
+        l=load();l.execute("""
+        assert(cure:check());local path=bot.getPath;local blocked=false
+        function bot:getPath(x,y)
+         if self.x==63 and self.y==29 and x==64 and y==29 and not blocked then
+          blocked=true;return{}
+         end
+         return path(self,x,y)
+        end
+        cure:run();assert(blocked and bot.x==73 and bot.y==26)
+        local warps,checked=0,false
+        for _,a in ipairs(actions)do
+         if a[1]=='warp'then warps=warps+1 end
+         if a[1]=='path'and a[3]==64 and a[4]==29 then assert(warps==2);checked=true end
+        end
+        assert(warps==2 and checked)
         """)
 
 

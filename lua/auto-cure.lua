@@ -4,6 +4,9 @@ return function(ctx)
  local self={nextCheck=0,routing=false}
  local reading,status
  local restart={}
+ local function restartRoute(reason)
+  self.restartReason=reason;error(restart,0)
+ end
  local cures={[1]=true,[2]=true}
  local ids={['torn punching muscle']=1,['gem cuts']=2}
  local function receive(text)
@@ -29,7 +32,7 @@ return function(ctx)
   if self.routing then
    bot.auto_collect=false
    ctx.phase('curing')
-   if offline then error(restart,0)end -- resume the verified route from BPJS
+   if offline then restartRoute('native reconnect')end
   end
  end
  local function here()
@@ -65,19 +68,53 @@ return function(ctx)
   self.lastStatus=st
   return cures[st.malady]==true and not st.recovering
  end
+ local function pathSteps(x,y)
+  -- Copy coordinates before yielding: never retain native path-node userdata
+  -- across a movement wait or reconnect.
+  local ok,steps=pcall(function()
+   local path=bot:getPath(x,y);local copy={}
+   if not path then return copy end
+   for _,p in ipairs(path)do
+    if type(p.x)~='number'or type(p.y)~='number'or p.x%1~=0 or p.y%1~=0 then return{}end
+    copy[#copy+1]={x=p.x,y=p.y}
+   end
+   return copy
+  end)
+  if not ok or #steps==0 then restartRoute('no path to '..x..','..y)end
+  return steps
+ end
+ local function followPath(world,x,y)
+  guard()
+  if here()~=world then return end
+  local steps=pathSteps(x,y)
+  for _,p in ipairs(steps)do
+   guard()
+   if here()~=world then restartRoute('world changed during path')end
+   local fromX,fromY=bot.x,bot.y
+   local distance=math.max(math.abs(p.x-fromX),math.abs(p.y-fromY))
+   if distance>1 then restartRoute('nonadjacent path step')end
+   if distance>0 then
+    local sentAt
+    while bot.x~=p.x or bot.y~=p.y do
+     guard()
+     if here()~=world or bot.x~=fromX or bot.y~=fromY then restartRoute('path position mismatch')end
+     if not sentAt or ctx.now()-sentAt>=2000 then
+      pathSteps(p.x,p.y) -- a newly blocked step restarts the whole cure route
+      bot:findPath(p.x,p.y);sentAt=ctx.now()
+     end
+     wait(300) -- verify this exact node before sending any following node
+    end
+   end
+  end
+  if bot.x~=x or bot.y~=y then restartRoute('path ended before destination')end
+ end
  local function waitAt(world,x,y)
-  local pathAt=-2000
   while true do
    guard()
    if here()==world and bot.x==x and bot.y==y and readable()then return end
    -- A misplaced arrival must be corrected, never used as the next step's
    -- starting position. Repath only in the expected, readable world.
-   if here()==world and readable()and ctx.now()-pathAt>=2000 then
-    local ok,path=pcall(function()return bot:getPath(x,y)end)
-    if ok and path and #path>0 then
-     guard();if here()==world then bot:findPath(x,y);pathAt=ctx.now()end
-    end
-   end
+   if here()==world and readable()then followPath(world,x,y)end
    wait(1000)
   end
  end
@@ -123,7 +160,7 @@ return function(ctx)
   arrive('BPJS',5,52)
   walkX('BPJS',52,9,true);door('BPJS',9,52,1)
   arrive('BPJS',62,29)
-  guard();bot:findPath(73,26);waitAt('BPJS',73,26)
+  waitAt('BPJS',73,26)
   ctx.log('At BPJS 73,26; waiting for cure')
   while true do
    wait(20000)
@@ -142,7 +179,7 @@ return function(ctx)
    local ok,err=pcall(route)
    if ok then break end
    if err~=restart then self.routing=false;self:close();error(err,0)end
-   ctx.log('Reconnected; restarting verified BPJS cure route')
+   ctx.log('Restarting BPJS cure route: '..tostring(self.restartReason))
   end
   self.routing=false;self.nextCheck=ctx.now()+30000
  end
