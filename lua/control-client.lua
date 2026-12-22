@@ -2,6 +2,16 @@
 return function(options)
  local self={elapsed=0,nextPoll=0,phase='idle',mode='paused',revision=0,appliedRevision=0,acks={},denied={},sequence=0,healthy=false,retryAt=0,failures=0,nextSyncAllowed=0,nextRootRequest=0,storageReports={}}
  local bot=getBot()
+ local function loadedWorld()
+  if bot.status~=BotStatus.online then return end
+  local ok,n=pcall(function()
+   local w=bot:getWorld();local name=w and w.name
+   if not name or name==''or name:upper()=='EXIT'then return end
+   if type(w.getTile)=='function'and not w:getTile(bot.x,bot.y)then return end
+   return name:upper()
+  end)
+  if ok then return n end
+ end
  bot.auto_reconnect=true
  for _,key in ipairs({'auto_farm','auto_plant','auto_harvest','auto_transfer','rotation'})do
   pcall(function()if bot[key]then bot[key].enabled=false end end)
@@ -12,10 +22,10 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
- self.version='2026-12-22.5'
+ self.version='2026-12-22.6'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-22.5; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
- self.healthReports={};self.healthKnown={};self.transfers={};self.transferSequence=0;self.farmReports={}
+ log('Runner 2026-12-22.6; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
+ self.healthReports={};self.healthKnown={};self.transfers={};self.transferSequence=0;self.farmReports={};self.deferredScans={}
  function self:serverNow()
   if self.lastServerTime then return math.floor(self.lastServerTime+math.max(0,self.elapsed-self.lastServerLocal))end
  end
@@ -45,9 +55,14 @@ return function(options)
   if bot.status~=BotStatus.online then self.healthy=false;return nil,'bot offline; HTTP suspended',0 end
   if self.inFlight then return nil,'HTTP request already pending',0 end
   if self.elapsed<self.retryAt then return nil,self.retryError or'HTTP retry backoff',0 end
+  if action~='register'and not loadedWorld()then
+   self.healthy=false;self.worldPending=true;self.nextSyncAllowed=self.elapsed+1000
+   return nil,'world transfer; reports retained for reconnect',0
+  end
   local payload={protocol='bountiful-root-rotation/v2',action=action,bot_index=self.index,instance=self.instance,session=self.session,generation=self.generation}
   for k,v in pairs(extra or {})do payload[k]=v end
   self.inFlight=true
+  local requestWorld=loadedWorld()
   local ok,r=pcall(function()
    local http=HttpClient.new()
    http.url=options.url:gsub('/$','')..'/api/worker'
@@ -63,7 +78,13 @@ return function(options)
    self.retryAt=self.elapsed+backoff
    return nil,self.retryError,status
   end
-  if not ok or not r or(r.error and r.error~=0)then return failed('native HTTP transport failed',0)end
+  if not ok or not r or(r.error and r.error~=0)then
+   if action~='register'and(not loadedWorld()or requestWorld~=loadedWorld())then
+    self.healthy=false;self.worldPending=true;self.nextSyncAllowed=self.elapsed+1000
+    return nil,'world transfer; reports retained for reconnect',0
+   end
+   return failed('native HTTP transport failed',0)
+  end
   local decoded,data=pcall(JSON.decode,r.body or '')
   if r.status<200 or r.status>=300 or not decoded or type(data)~='table'then
    return failed(decoded and type(data)=='table'and data.error or('HTTP '..tostring(r.status)),r.status,decoded and type(data)=='table'and data or nil)
@@ -88,7 +109,7 @@ return function(options)
   r.phase=self.phase;r.applied_revision=self.appliedRevision;r.runner_version=self.version
   if self.storageReport then r.storage=self.storageReport end
   if self.healthReport then r.health=self.healthReport end
-  if #self.transfers>0 then r.transfers=self.transfers end
+  if #self.transfers>0 then r.transfers={};for _,t in ipairs(self.transfers)do r.transfers[#r.transfers+1]=t end end
   if self.farmReport then r.farm_progress=self.farmReport end
   local w=bot:getWorld();r.world=w and w.name or'EXIT';r.connection=bot.status;r.x=bot.x;r.y=bot.y;r.gems=bot.gem_count
   return r
@@ -97,29 +118,47 @@ return function(options)
   if bot.status~=BotStatus.online then self.healthy=false;return false end
   if not self.session then return false end
   if self.elapsed<self.nextSyncAllowed or self.elapsed<self.retryAt then return self.healthy end
-  if not force and self.elapsed<self.nextPoll then return self.healthy end
+  if not force and not self.worldPending and self.elapsed<self.nextPoll then return self.healthy end
+  local current=loadedWorld()
+  if not current then
+   self.healthy=false;self.worldPending=true;self.nextSyncAllowed=self.elapsed+1000
+   return false
+  end
+  if self.deferredScans[current]then self:captureStorage(current)end
   local polling=self.remoteConfig and self.remoteConfig.settings.polling
   local report
   if force or self.storageReport or self.healthReport or self.farmReport or #self.transfers>0 or self.phase~=self.lastReportPhase or self.appliedRevision~=self.lastReportRevision
-   or self.elapsed>=(self.nextHeartbeat or 0)then report=self:snapshot()end
+   or self.elapsed>=(self.nextHeartbeat or 0)then
+   local ok,snapshot=pcall(self.snapshot,self)
+   if not ok then self.healthy=false;self.worldPending=true;self.nextSyncAllowed=self.elapsed+1000;return false end
+   report=snapshot
+  end
   local acks=self.acks
   local r,err,status=self:request('sync',{report=report,acks=acks})
   local gap=math.max(3000,polling and polling.commands_ms or 10000)
   self.nextPoll=self.elapsed+gap;self.nextSyncAllowed=self.nextPoll
   if not r then
+   if status==0 and err=='world transfer; reports retained for reconnect'then
+    self.nextPoll=self.elapsed+1000;self.nextSyncAllowed=self.nextPoll
+    if err~=self.lastError then log('World transfer: reports queued; HTTP resumes when world state is ready');self.lastError=err end
+    return false
+   end
    if status==403 or status==401 then self.mode='paused'end
    if status==409 then self.session=nil;self.claim=nil;self.pendingClaim=nil;self.mode='paused'end
    if err~=self.lastError then log('API unavailable: '..tostring(err)..'; root punches suspended');self.lastError=err end
    return false
   end
-  self.acks={};self.lastError=nil
+  self.acks={};self.lastError=nil;self.worldPending=false
   if report then
-   if report.health then self.healthReports[report.health.world]=nil end
+   if report.health and self.healthReports[report.health.world]==report.health then self.healthReports[report.health.world]=nil end
    self.healthReport=nil;for _,pending in pairs(self.healthReports)do self.healthReport=pending;break end
-   if report.transfers then self.transfers={}end
-   if report.farm_progress then self.farmReports[report.farm_progress.world..':'..report.farm_progress.item_id]=nil end
+   if report.transfers then
+    local sent={};for _,t in ipairs(report.transfers)do sent[t.id]=true end
+    local pending={};for _,t in ipairs(self.transfers)do if not sent[t.id]then pending[#pending+1]=t end end;self.transfers=pending
+   end
+   if report.farm_progress and self.farmReports[report.farm_progress.world..':'..report.farm_progress.item_id]==report.farm_progress then self.farmReports[report.farm_progress.world..':'..report.farm_progress.item_id]=nil end
    self.farmReport=nil;for _,pending in pairs(self.farmReports)do self.farmReport=pending;break end
-   if report.storage then self.storageReports[report.storage.world]=nil end
+   if report.storage and self.storageReports[report.storage.world]==report.storage then self.storageReports[report.storage.world]=nil end
    self.storageReport=nil;for _,pending in pairs(self.storageReports)do self.storageReport=pending;break end
    self.lastReportPhase=self.phase;self.lastReportRevision=self.appliedRevision
    self.nextHeartbeat=self.elapsed+(polling and polling.heartbeat_ms or 30000)
@@ -264,11 +303,21 @@ return function(options)
   end
   return self.elapsed<c.deadline and self.mode=='running'
  end
- function self:storage(world)
-  local items,stacks={},0
-  for _,o in pairs(bot:getWorld():getObjects())do items[tostring(o.id)]=(items[tostring(o.id)]or 0)+(o.count or 1);stacks=stacks+1 end
+ function self:captureStorage(world)
+  if loadedWorld()~=world:upper()then return false end
+  local ok,items,stacks=pcall(function()
+   local items,stacks={},0
+   for _,o in pairs(bot:getWorld():getObjects())do items[tostring(o.id)]=(items[tostring(o.id)]or 0)+(o.count or 1);stacks=stacks+1 end
+   return items,stacks
+  end)
+  if not ok or loadedWorld()~=world:upper()then return false end
   local snapshot={world=world,items=items,stacks=stacks,observed_ms=self:serverNow()};self.storageReports[world]=snapshot
   if not self.storageReport or self.storageReport.world==world then self.storageReport=snapshot end
+  self.deferredScans[world]=nil;return true
+ end
+ function self:storage(world)
+  world=world:upper()
+  if not self:captureStorage(world)then self.deferredScans[world]=true;return false end
   self:sync(true)
  end
  function self:error(message)

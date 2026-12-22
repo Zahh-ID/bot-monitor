@@ -235,14 +235,76 @@ class ClientTests(unittest.TestCase):
     def test_queued_storage_reports_survive_sync_throttle(self):
         l=load();l.execute("""
         client:initialConfig()
-        function bot:getWorld()return{name='STORE',getObjects=function()return{{id=8677,count=200}}end}end
-        client:storage('A');client:storage('B')
+        local current='A'
+        function bot:getWorld()return{name=current,getObjects=function()return{{id=8677,count=200}}end}end
+        client:storage('A');current='B';client:storage('B')
         assert(client.storageReports.A and client.storageReports.B)
         client:advance(3000);client:sync(true)
         client:advance(3000);client:sync(true)
         local worlds={}
         for _,r in ipairs(requests)do if r.report and r.report.storage then worlds[r.report.storage.world]=r.report.storage.items['8677']end end
         assert(worlds.A==200 and worlds.B==200)
+        """)
+    def test_subserver_disconnect_during_http_retains_storage_then_sends_from_next_world(self):
+        l=load();l.execute("""
+        client:initialConfig();local current='STORE'
+        function bot:getWorld()return{name=current,getObjects=function()return{{id=8677,count=200}}end}end
+        local create=HttpClient.new;local interrupt=true
+        HttpClient.new=function()
+         local h=create();local request=h.request
+         function h:request()
+          local p=JSON.decode(self.content)
+          if interrupt and p.action=='sync'then
+           interrupt=false;bot.status=26;server.fail=true
+           local r=request(self);server.fail=false;return r
+          end
+          return request(self)
+         end
+         return h
+        end
+        client:advance(3000);client:storage('STORE')
+        local saved=client.storageReports.STORE
+        assert(saved and saved.items['8677']==200 and client.failures==0)
+        local n=#requests
+        for i=1,100 do client:advance(100);client:sync(true)end
+        assert(#requests==n and client.storageReports.STORE==saved)
+        function onSleep()bot.status=1;current='FARM'end
+        client:checkpoint()
+        assert(client.healthy and not client.storageReports.STORE)
+        local sent=requests[#requests].report
+        assert(sent.world=='FARM'and sent.storage.world=='STORE')
+        assert(sent.storage.observed_ms==saved.observed_ms and sent.storage.items['8677']==200)
+        """)
+
+    def test_successful_old_report_does_not_erase_a_newer_queued_scan(self):
+        l=load();l.execute("""
+        client:initialConfig();local stock=200
+        function bot:getWorld()return{name='STORE',getObjects=function()return{{id=8677,count=stock}}end}end
+        local create=HttpClient.new;local once=true
+        HttpClient.new=function()
+         local h=create();local request=h.request
+         function h:request()
+          local r=request(self)
+          if once then once=false;stock=80;client:advance(1);assert(client:captureStorage('STORE'))end
+          return r
+         end
+         return h
+        end
+        client:advance(3000);client:storage('STORE')
+        assert(client.storageReports.STORE and client.storageReports.STORE.items['8677']==80)
+        client:advance(3000);client:sync(true)
+        assert(not client.storageReports.STORE and requests[#requests].report.storage.items['8677']==80)
+        """)
+
+    def test_loading_storage_scan_is_deferred_without_fabricating_a_zero_count(self):
+        l=load();l.execute("""
+        client:initialConfig();local current='EXIT'
+        function bot:getWorld()return{name=current,getObjects=function()return{{id=8677,count=200}}end}end
+        local n=#requests;assert(client:storage('STORE')==false)
+        assert(not client.storageReports.STORE and client.deferredScans.STORE)
+        client:advance(3000);client:sync(true);assert(#requests==n)
+        current='STORE';client:advance(1000);client:sync(true)
+        assert(not client.deferredScans.STORE and requests[#requests].report.storage.items['8677']==200)
         """)
     def test_native_exception_does_not_leave_request_in_flight(self):
         l=load();l.execute("""

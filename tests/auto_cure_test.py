@@ -69,7 +69,7 @@ ctx={bot=bot,now=function()return clock end,
   if bot.status~=1 then bot.status=1;world='FARM';bot.x=10;bot.y=10 end
  end,
  wait=function(ms)
-  assert(ms<=1000);clock=clock+ms;assert(clock<180000,'cure stalled')
+  assert(ms<=1000);clock=clock+ms;assert(clock<900000,'cure stalled')
   if pendingStep and clock>=pendingStep.at then bot.x=pendingStep.x;bot.y=pendingStep.y;pendingStep=nil end
   if onWait then onWait(ms)end
  end,
@@ -86,6 +86,12 @@ def load():
 
 
 class AutoCureTests(unittest.TestCase):
+    def test_normal_status_check_runs_every_ten_minutes(self):
+        l=load();l.execute("""
+        malady=nil;assert(not cure:check());local n=#actions
+        clock=599999;assert(not cure:check()and #actions==n)
+        clock=600000;assert(not cure:check()and #actions==n+1)
+        """)
     def test_only_requested_maladies_start_cure(self):
         for name,wanted in [('Gem Cuts',True),('Torn Punching Muscle',True),('Brainworms',False),(None,False)]:
             l=load();l.globals().malady=name
@@ -109,7 +115,7 @@ class AutoCureTests(unittest.TestCase):
         assert(#enters==3 and enters[1][3]==3 and enters[1][4]==52)
         assert(enters[2][2]=='WATER'and enters[2][3]==28 and enters[2][4]==35)
         assert(enters[3][3]==9 and enters[3][4]==52 and enters[3][5]==1)
-        world='FARM';bot.x=10;bot.y=10;clock=clock+30000
+        world='FARM';bot.x=10;bot.y=10;clock=clock+600000
         assert(cure:check());cure:run()
         local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
         assert(warps==2 and bot.auto_fish==nil)

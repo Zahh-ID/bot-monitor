@@ -2,6 +2,7 @@
 return function(ctx)
  local bot=ctx.bot
  local self={nextCheck=0,routing=false}
+ local CHECK_MS=600000 -- normal farming: once every 10 minutes
  local reading,status
  local restart={}
  local function restartRoute(reason)
@@ -61,9 +62,9 @@ return function(ctx)
  end
  function self:check()
   if self.routing or ctx.now()<self.nextCheck then return false end
-  self.nextCheck=ctx.now()+30000
+  self.nextCheck=ctx.now()+CHECK_MS
   local st=statusCheck()
-  self.nextCheck=ctx.now()+30000
+  self.nextCheck=ctx.now()+CHECK_MS
   if not st then return false end
   self.lastStatus=st
   return cures[st.malady]==true and not st.recovering
@@ -196,7 +197,7 @@ return function(ctx)
    if err~=restart then self.routing=false;self:close();error(err,0)end
    ctx.log('Restarting BPJS cure route: '..tostring(self.restartReason))
   end
-  self.routing=false;self.nextCheck=ctx.now()+30000
+  self.routing=false;self.nextCheck=ctx.now()+CHECK_MS
  end
  function self:close()removeEvent(Event.game_message)end
  return self
