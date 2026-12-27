@@ -155,6 +155,38 @@ class DraftClientTests(unittest.TestCase):
         local w=client:reserveWork('TEST',8622,'plant',tiles,200,0);assert(w and workSequence==1)
         local n=0;for _,r in ipairs(requests)do if r.action=='reserve_work'then n=n+1;assert(r.request_id==id)end end;assert(n==2)
         """)
+    def test_retry_read_is_local_and_active_work_is_not_delayed(self):
+        l=load();l.execute("""
+        server.grant=false
+        client:reserveWork('TEST',8622,'plant',tiles,200,0)
+        local n=#requests;local at=clock;local elapsed=client.elapsed
+        for i=1,1000 do assert(client:workRetryRemaining('TEST',8622)>0)end
+        assert(#requests==n and clock==at and client.elapsed==elapsed)
+        client:advance(3000);server.grant=true
+        local w=client:reserveWork('TEST',8622,'plant',tiles,200,0);assert(w)
+        assert(client:workRetryRemaining('TEST',8622)==0,'active work inherited the request cooldown')
+        """)
+
+    def test_waiting_api_backoff_still_revokes_expired_tile_ownership(self):
+        l=load();l.execute("""
+        client:reserveWork('TEST',8622,'plant',tiles,200,0)
+        client.healthy=false;client.retryAt=client.elapsed+60000;client.nextSyncAllowed=client.retryAt
+        local n=#requests
+        client:advance(29000);client:checkpoint()
+        assert(client.work==nil and client:workRetryRemaining('TEST',8622)>0)
+        assert(not client:authorizeTile('TEST',1,1,'plant')and #requests==n)
+        """)
+
+    def test_lost_reply_kind_change_exposes_the_existing_pending_reservation_wait(self):
+        l=load();l.execute("""
+        server.lostReply=true
+        assert(not client:reserveWork('TEST',8622,'plant',tiles,200,0))
+        local id=client.pendingWork.id
+        client:advance(10000);client:sync(true)
+        assert(not client:reserveWork('TEST',8622,'harvest',tiles,0,0))
+        assert(client:workRetryRemaining('TEST',8622)>0 and client.pendingWork.id==id)
+        """)
+
     def test_denial_and_waiting_do_not_spam_reservation_api(self):
         l=load();l.execute("""
         server.grant=false

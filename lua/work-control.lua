@@ -18,6 +18,16 @@ return function(self)
   self.work=w;return w
  end
  self.nextWorkRequest=0;self.workSequence=0
+ function self:workRetryRemaining(world,item)
+  -- Pure local read: no HTTP, map lookup or wait. Healthy active work keeps
+  -- its normal per-action authorization/expiry checks and never waits here.
+  if self.work and self.healthy and self.mode=='running'then return 0 end
+  local deadline=math.max(self.nextWorkRequest or 0,self.retryAt or 0)
+  if not self.healthy then deadline=math.max(deadline,self.nextSyncAllowed or 0)end
+  local pending=self.pendingWork
+  if pending and(pending.world~=world or pending.item_id~=item)then deadline=math.max(deadline,pending.expires or 0)end
+  return math.max(0,deadline-self.elapsed)
+ end
  function self:reserveWork(world,item,kind,tiles,seeds,blocks)
   self:checkpoint()
   if self.work then
@@ -27,7 +37,9 @@ return function(self)
   if not self.healthy or self.mode~='running'or self.elapsed<self.nextWorkRequest or self.elapsed<self.retryAt then return nil end
   if kind=='plant'and seeds<=0 then return nil end
   if self.pendingWork and self.elapsed>=self.pendingWork.expires then self.pendingWork=nil end
-  if self.pendingWork and(self.pendingWork.world~=world or self.pendingWork.item_id~=item or self.pendingWork.kind~=kind)then return nil end
+  if self.pendingWork and(self.pendingWork.world~=world or self.pendingWork.item_id~=item or self.pendingWork.kind~=kind)then
+   self.nextWorkRequest=math.max(self.nextWorkRequest,self.pendingWork.expires);self.phase='waiting_claim';return nil
+  end
   if not self.pendingWork then
    self.workSequence=self.workSequence+1;local s=settings()
    self.pendingWork={world=world,item_id=item,kind=kind,id=self.instance:sub(-90)..':w:'..self.workSequence,expires=self.elapsed+s.lease_ms+s.settle_ms+2000}

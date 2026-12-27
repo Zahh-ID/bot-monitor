@@ -63,6 +63,102 @@ def load(index=1,before_entry=''):
     return l
 
 class IntegrationTests(unittest.TestCase):
+    def test_large_waiting_farm_skips_tile_scans_until_reservation_retry_is_due(self):
+        l=load();l.execute("""
+        farm.x=100;farm.y=54;farm.tiles={}
+        for y=0,53 do for x=0,99 do
+         local t={x=x,y=y,fg=y%2==1 and 8772 or 0,bg=0,ready=false}
+         function t:canHarvest()return self.ready end
+         farm.tiles[y*100+x+1]=t
+        end end
+        function farm:getTile(x,y)return self.tiles[y*100+x+1]end
+        inventory[8623]=200;server.deny=true
+        assert(not api.pass())
+        local reads,accesses,scans=0,0,0
+        local tile,access,all=farm.getTile,farm.hasAccess,farm.getTiles
+        function farm:getTile(x,y)reads=reads+1;return tile(self,x,y)end
+        function farm:hasAccess(x,y)accesses=accesses+1;return access(self,x,y)end
+        function farm:getTiles()scans=scans+1;return all(self)end
+        local before=#calls
+        for i=1,3 do assert(not api.pass())end
+        assert(reads<80 and accesses==0 and scans==0,
+         'waiting bots rescanned candidate plots: '..reads..' tile reads, '..accesses..' access checks')
+        assert(#calls==before,'waiting scan gate triggered HTTP')
+        server.deny=false
+        ROTATION_REMOTE:advance(ROTATION_REMOTE:workRetryRemaining('FARM',8622))
+        api.pass()
+        assert(reads>1000 and accesses>0,'retry did not recheck current plot data')
+        assert(#order>0,'available work did not resume immediately')
+        """)
+
+    def test_refusal_skips_the_second_candidate_scan_in_the_same_pass(self):
+        l=load();l.execute("""
+        server.deny=true
+        local base=HttpClient.new;local refused=false;local afterReads=0
+        HttpClient.new=function()
+         local h=base();local request=h.request
+         function h:request()
+          local payload=JSON.decode(self.content)
+          local response=request(self)
+          if payload.action=='reserve_work'then refused=true end
+          return response
+         end
+         return h
+        end
+        local access=farm.hasAccess
+        function farm:hasAccess(x,y)
+         if refused then afterReads=afterReads+1 end
+         return access(self,x,y)
+        end
+        assert(not api.pass())
+        assert(refused and afterReads==0,'denial rebuilt the pending tile lists again')
+        """)
+
+    def test_changed_plots_are_rechecked_after_wait_instead_of_using_old_candidates(self):
+        l=load();l.execute("""
+        server.deny=true;assert(not api.pass())
+        for _,t in ipairs(farm.tiles)do
+         if t.fg==8623 then t.ready=false end
+         if t.fg==8626 then t.fg=8772;farm:getTile(t.x,t.y-1).fg=8623;farm:getTile(t.x,t.y-1).ready=false end
+        end
+        local before=#order
+        server.deny=false
+        ROTATION_REMOTE:advance(ROTATION_REMOTE:workRetryRemaining('FARM',8622))
+        assert(api.pass())
+        assert(#order==before,"stale candidate work hit or replanted another worker tree")
+        """)
+
+    def test_seed_id_farm_recovers_lost_reply_without_waiting_for_pending_expiry(self):
+        l=load();l.execute("""
+        local original=HttpClient.new;local lost=false
+        HttpClient.new=function()
+         local h=original();local request=h.request
+         function h:request()
+          local p=JSON.decode(self.content);local r=request(self)
+          if p.action=='reserve_work'and not lost then lost=true;return{error=1,status=0,body=''}end
+          return r
+         end
+         return h
+        end
+        assert(not api.pass()and ROTATION_REMOTE.pendingWork.item_id==8623)
+        local id=ROTATION_REMOTE.pendingWork.id
+        ROTATION_REMOTE:advance(10000);ROTATION_REMOTE:sync(true)
+        assert(ROTATION_REMOTE.elapsed<ROTATION_REMOTE.pendingWork.expires)
+        api.pass()
+        assert(#order>0,'seed-ID farm was incorrectly treated as another pending crop')
+        local n=0;for _,r in ipairs(calls)do if r.action=='reserve_work'then n=n+1;assert(r.request_id==id)end end
+        assert(n==2,'lost reply did not retry the same request')
+        """)
+
+    def test_assignment_removal_bypasses_wait_gate_without_tile_work(self):
+        l=load();l.execute("""
+        ROTATION_REMOTE.nextWorkRequest=ROTATION_REMOTE.elapsed+30000
+        ROTATION_REMOTE.remoteConfig.farms={}
+        local before=#order
+        assert(api.pass(),'removed farm waited for reservation retry')
+        assert(#order==before)
+        """)
+
     def test_farm_reconnect_discards_cancelled_path_and_reacquires_work(self):
         l=load();l.execute("""
         local path,hit=bot.getPath,bot.hit;local interrupted=false

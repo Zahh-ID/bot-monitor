@@ -24,7 +24,7 @@ local supported={
  ["Bountiful Corpse Flower"]="intermediate",
  ["Bountiful Flowering Garland"]="intermediate",
 }
-local FARM,FARM_DOOR,position,stand,currentFarmIndex,botIndex
+local FARM,FARM_DOOR,position,stand,currentFarmIndex,botIndex,farmItemID
 local visitQueue,visitFilling,seedStockEmpty
 local elapsed=0
 local cureMonitor,curing
@@ -1140,6 +1140,7 @@ local function initialize(farmIndex)
  currentFarmIndex=farmIndex or 1 -- every bot starts at the FIRST farm
  local entry=assert(CONFIG.farms[currentFarmIndex],"No farm configured for this bot")
  local parts,selectedID,crop=parseFarm(entry)
+ farmItemID=selectedID
  local function resolve(suffix)
   local expected=crop..suffix
   local item=info(expected)
@@ -1190,6 +1191,14 @@ local function fillEmptyPlots()
  log("Plant-first phase complete: "..FARM)
  return true
 end
+local function waitingForWorkRetry()
+ if type(REMOTE.workRetryRemaining)~="function"then return false end
+ local remaining=REMOTE:workRetryRemaining(FARM,farmItemID)
+ if remaining<=0 then return false end
+ -- Reuse the existing idle yield. Never scan candidate plots or move while
+ -- the coordinator/API backoff makes another reservation attempt impossible.
+ REMOTE:setPhase("waiting_claim");pause(math.min(500,remaining));return true
+end
 local function farmPass()
  waitOnline();REMOTE:checkpoint()
  if not cropLevelAllowed()then REMOTE:releaseWork();return true end
@@ -1203,6 +1212,7 @@ local function farmPass()
  if count(BLOCK)>=pnbLimit()then
   REMOTE:releaseWork();pnb();return false
  end
+ if waitingForWorkRetry()then return false end
  if not visitQueue then
   visitQueue=scanPlots()
   if scanDenied then skipFarm("no accessible farm plots")end
@@ -1232,6 +1242,7 @@ local function farmPass()
  if not REMOTE.work and #candidates>0 then
   local _,selected=parseFarm(CONFIG.farms[currentFarmIndex])
   REMOTE:reserveWork(FARM,selected,kind,candidates,count(SEED),count(BLOCK))
+  if waitingForWorkRetry()then return false end
  end
  if REMOTE.work then
   local owned=REMOTE.work.tiles
