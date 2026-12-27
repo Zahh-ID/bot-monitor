@@ -12,7 +12,11 @@ Method={post=1};calls={};leases={};server={mode='running',deny=false}
 cfg.seed_storages={[8623]=cfg.seed_storage};cfg.roots.lease_ms=30000;cfg.roots.renew_ms=8000;cfg.roots.settle_ms=3000
 cfg.polling={commands_ms=10000,heartbeat_ms=30000}
 local settings={};for k,v in pairs(cfg)do if k~='farms'and k~='farm_door'then settings[k]=v end end
-local function state()return{session='S',generation='G',revision=1,mode=server.mode,config={enabled=true,settings=settings,farms={{id='farm',world='FARM',door='COKZAHH',item_id=8623}}},commands={}}end
+local function state()
+ local r={session='S',generation='G',revision=1,mode=server.mode,config={enabled=true,settings=settings,farms={{id='farm',world='FARM',door='COKZAHH',item_id=8623}}},commands={}}
+ if server.mixed~=false then r.capabilities={mixed_work=true}end
+ return r
+end
 HttpClient={new=function()
  local h={};function h:setMethod(method)assert(method==Method.post);self.method=method end
  function h:request()
@@ -27,7 +31,15 @@ HttpClient={new=function()
     if not r then
      r={granted=true,resource='G:FARM',token=p.request_id,world='FARM',item_id=8623,remaining_ms=30000,renew_ms=8000,tiles={}}
      local n=p.kind=='plant'and math.min(p.carried_seeds,200)or 200
-     for i=1,math.min(n,#p.tiles)do r.tiles[#r.tiles+1]=p.tiles[i]end
+     local seeds=p.carried_seeds
+     for _,candidate in ipairs(p.tiles)do
+      local plant=(candidate.kind or p.kind)=='plant'
+      if not(server.busy and server.busy[candidate.x..','..candidate.y])and(not plant or seeds>0)then
+       r.tiles[#r.tiles+1]=candidate;if plant then seeds=seeds-1 end
+       if #r.tiles>=n then break end
+      end
+     end
+     if #r.tiles==0 then return{error=0,status=200,body=JSON.encode({granted=false,reason='reserved_or_empty',retry_ms=3000,server_time=1000000000000+clock*1000})}end
      leases[p.request_id]=r
     end
    end
@@ -157,6 +169,53 @@ class IntegrationTests(unittest.TestCase):
         local before=#order
         assert(api.pass(),'removed farm waited for reservation retry')
         assert(#order==before)
+        """)
+
+    def test_mixed_request_falls_back_to_ready_harvest_when_planting_is_reserved(self):
+        l=load();l.execute("""
+        farm:getTile(3,3).fg=8772 -- pure empty planting plot at 3,2
+        server.busy={['3,2']=true}
+        assert(ROTATION_REMOTE.mixedBatches)
+        api.pass()
+        local requests={}
+        for _,r in ipairs(calls)do if r.action=='reserve_work'then requests[#requests+1]=r end end
+        assert(#requests==1 and requests[1].kind=='mixed','work was split into separate requests')
+        local plant,harvest=false,false
+        for _,p in ipairs(requests[1].tiles)do
+         if p.x==3 and p.y==2 then assert(p.kind=='plant');plant=true end
+         if p.x==2 and p.y==2 then assert(p.kind=='harvest');harvest=true end
+        end
+        assert(plant and harvest,'mixed request omitted one candidate class')
+        assert(farm:getTile(2,2).fg==8623 and not farm:getTile(2,2).ready)
+        assert(farm:getTile(3,2).fg==0,'acted on another worker reservation')
+        assert(#order>0,'reserved planting tiles blocked available harvest work')
+        """)
+
+    def test_retry_refresh_includes_a_tree_that_was_not_ready_on_the_initial_scan(self):
+        l=load();l.execute("""
+        server.deny=true;assert(not api.pass())
+        farm:getTile(2,2).ready=false
+        farm:getTile(3,3).fg=8772;farm:getTile(3,2).fg=8623;farm:getTile(3,2).ready=false
+        farm:getTile(4,4).ready=true
+        server.deny=false
+        ROTATION_REMOTE:advance(ROTATION_REMOTE:workRetryRemaining('FARM',8623))
+        api.pass()
+        local included=false
+        for _,r in ipairs(calls)do if r.action=='reserve_work'and r.kind=='mixed'then
+         for _,p in ipairs(r.tiles)do if p.x==4 and p.y==4 then included=true end end
+        end end
+        assert(included and farm:getTile(4,4).fg==8623 and not farm:getTile(4,4).ready)
+        assert(not farm:getTile(2,2).ready,'wrong earlier candidate was harvested')
+        """)
+
+    def test_older_server_without_mixed_capability_keeps_legacy_requests(self):
+        l=load();l.execute("""
+        server.mixed=false;ROTATION_REMOTE:advance(60000);ROTATION_REMOTE:sync(true)
+        assert(not ROTATION_REMOTE.mixedBatches)
+        api.pass()
+        local seen=false
+        for _,r in ipairs(calls)do if r.action=='reserve_work'then assert(r.kind=='plant'or r.kind=='harvest');seen=true end end
+        assert(seen and #order>0)
         """)
 
     def test_farm_reconnect_discards_cancelled_path_and_reacquires_work(self):

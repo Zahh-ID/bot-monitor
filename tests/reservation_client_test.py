@@ -48,6 +48,19 @@ def load():
     return l
 
 class DraftClientTests(unittest.TestCase):
+    def test_mixed_request_sends_all_candidates_without_client_slicing(self):
+        l=load();l.execute("""
+        for i,p in ipairs(tiles)do p.kind=i%2==0 and 'plant'or 'harvest'end
+        client:reserveWork('TEST',8622,'mixed',tiles,80,0)
+        local r=requests[#requests];assert(r.kind=='mixed'and #r.tiles==300 and r.carried_seeds==80)
+        assert(r.tiles[1].kind=='harvest'and r.tiles[2].kind=='plant')
+        """)
+    def test_mixed_harvest_request_is_allowed_without_seeds(self):
+        l=load();l.execute("""
+        local n=#requests
+        local w=client:reserveWork('TEST',8622,'mixed',{{x=1,y=1,kind='harvest'}},0,0)
+        assert(w and #requests==n+1 and w.tiles[1].kind=='harvest')
+        """)
     def test_200_or_160_carried_seeds_define_planting_batch(self):
         for n in (200,160,1):
             with self.subTest(seeds=n):

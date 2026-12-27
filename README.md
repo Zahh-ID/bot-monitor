@@ -176,3 +176,12 @@ The server reads existing reservation ledgers without an unconditional upsert an
 ### Waiting scan gate (runner 2026-12-27.3)
 
 A waiting worker checks the existing reservation/API retry deadline before the full visit scan or rebuilding pending plot lists. A denied request returns through the same gate immediately instead of scanning the candidate list a second time. The gate reads local controller state only and reuses the existing idle yield, capped at the remaining backoff; healthy active reservations bypass it. Checkpoints, command processing, reconnect handling and lease expiry still run while waiting. Once due, candidates are rebuilt from current tiles and ownership still comes only from the coordinator. A lost-reply request whose work kind changed exposes its existing pending-request wait rather than rescanning until expiry. Farm changes and PNB thresholds are checked before the gate. No hit/plant/harvest/movement interval changes, stop commands or bot reconnects are involved.
+
+
+### Mixed work batches (runner 2026-12-27.4)
+
+Workers submit every currently eligible plot in one typed `mixed` request. The server atomically skips held/settling positions and selects available planting and harvest work up to the configured batch cap (unchanged: 200 by default). Only selected planting plots consume the carried-seed budget; ready trees and mature bare roots can be reserved with zero seeds. Available harvest plots remain selectable when planting plots are occupied.
+
+Candidate scans refresh when a reservation attempt is due. Retry/backoff checks still run before scanning, and active work retains its existing native action timing. No movement, planting, harvesting or PNB delay was added. Ownership tokens, lease expiry, renewal, settling and per-action live checks remain enforced. Synchronous native HTTP can still block while its request is in flight.
+
+The server advertises `capabilities.mixed_work`; the runner uses legacy requests against older servers without that capability. Existing running workers remain supported and are not stopped or restarted by deployment. Reload the ready Lua to adopt mixed batches.

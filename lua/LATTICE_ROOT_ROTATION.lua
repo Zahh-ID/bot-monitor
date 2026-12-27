@@ -1213,10 +1213,11 @@ local function farmPass()
   REMOTE:releaseWork();pnb();return false
  end
  if waitingForWorkRetry()then return false end
- if not visitQueue then
-  visitQueue=scanPlots()
+ if not REMOTE.work or not visitQueue then
+  local firstVisit=not visitQueue
+  visitQueue=scanPlots() -- fresh eligible work once per permitted request, never during backoff
   if scanDenied then skipFarm("no accessible farm plots")end
-  log("Farm visit: "..FARM.."; candidate plots="..#visitQueue)
+  if firstVisit then log("Farm visit: "..FARM.."; candidate plots="..#visitQueue)end
  end
  local function pendingLists()
   local planting,harvesting={},{}
@@ -1224,20 +1225,24 @@ local function farmPass()
    if not plotPending(p)then p.done=true else
     local t,s=tile(p.x,p.y),tile(p.x,p.y+1)
     if t.fg==0 then
-     planting[#planting+1]={x=p.x,y=p.y}
-     if s.fg==MATURE then harvesting[#harvesting+1]={x=p.x,y=p.y}end
-    elseif ready(t)then harvesting[#harvesting+1]={x=p.x,y=p.y}end
+     if s.fg==MATURE then harvesting[#harvesting+1]={x=p.x,y=p.y,kind="harvest"}
+     else planting[#planting+1]={x=p.x,y=p.y,kind="plant"}end
+    elseif ready(t)then harvesting[#harvesting+1]={x=p.x,y=p.y,kind="harvest"}end
    end
   end end
   return planting,harvesting
  end
  local planting,harvesting=pendingLists()
- if not REMOTE.work and #planting>0 and count(SEED)==0 and count(BLOCK)==0 and not seedStockEmpty then
+ if not REMOTE.work and #planting>0 and(#harvesting==0 or REMOTE.lastWorkReason=="no_seeds")and count(SEED)==0 and count(BLOCK)==0 and not seedStockEmpty then
   fetchSeeds();farm()
   planting,harvesting=pendingLists()
  end
  local kind,candidates
- if count(SEED)>0 and #planting>0 then kind,candidates="plant",planting
+ if REMOTE.mixedBatches and(#harvesting>0 or(count(SEED)>0 and #planting>0))then
+  kind,candidates="mixed",{}
+  for _,p in ipairs(planting)do candidates[#candidates+1]=p end
+  for _,p in ipairs(harvesting)do candidates[#candidates+1]=p end
+ elseif count(SEED)>0 and #planting>0 then kind,candidates="plant",planting
  else kind,candidates="harvest",harvesting end
  if not REMOTE.work and #candidates>0 then
   local _,selected=parseFarm(CONFIG.farms[currentFarmIndex])

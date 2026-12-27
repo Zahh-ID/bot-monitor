@@ -22,9 +22,9 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
- self.version='2026-12-27.3'
+ self.version='2026-12-27.4'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-27.3; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
+ log('Runner 2026-12-27.4; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
  self.healthReports={};self.healthKnown={};self.transfers={};self.transferSequence=0;self.farmReports={};self.deferredScans={}
  function self:serverNow()
   if self.lastServerTime then return math.floor(self.lastServerTime+math.max(0,self.elapsed-self.lastServerLocal))end
@@ -97,6 +97,7 @@ return function(options)
   self.healthy=true;self.failures=0;self.retryAt=0;self.retryError=nil;return data
  end
  function self:accept(r)
+  self.mixedBatches=type(r.capabilities)=='table'and r.capabilities.mixed_work==true
   self.generation=r.generation or self.generation;self.revision=r.revision or self.revision;self.mode=r.mode or self.mode;self.remoteConfig=r.config or self.remoteConfig
   for _,cmd in ipairs(r.commands or {})do
    if (cmd.seq or 0)>(self.lastCommandSeq or 0)then
