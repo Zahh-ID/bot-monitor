@@ -73,8 +73,38 @@ class DraftClientTests(unittest.TestCase):
         assert(not client:authorizeTile('TEST',0,1,'plant')and #requests==n)
         client:advance(1000)
         for i=1,19 do client:completeTile('TEST',i,1)end
-        assert(#client.work.tiles==180 and not client:authorizeTile('TEST',19,1,'plant'))
+        assert(#requests==n and #client.work.completed==20 and not client:authorizeTile('TEST',19,1,'plant'))
+        client:advance(8000);client:checkpoint();assert(#client.work.tiles==180)
         """)
+    def test_completed_tiles_do_not_generate_per_twenty_tile_http(self):
+        l=load();l.execute("""
+        client:reserveWork('TEST',8622,'plant',tiles,200,0)
+        local n=#requests
+        for i=0,119 do
+         client:completeTile('TEST',i%100,math.floor(i/100)+1)
+         client:advance(30)
+        end
+        assert(#requests==n,'completion count triggered HTTP between tiles')
+        assert(#client.work.completed==120)
+        client:advance(5000);client:checkpoint()
+        assert(#client.work.tiles==80)
+        """)
+
+    def test_absolute_server_expiry_does_not_extend_a_delayed_lease_reply(self):
+        l=load();l.execute("""
+        local original=response
+        function response(action,p)
+         local code,r=original(action,p)
+         if action=='reserve_work'then
+          r.lease_until_ms=client:serverNow()+1500
+          r.remaining_ms=120000
+         end
+         return code,r
+        end
+        assert(not client:reserveWork('TEST',8622,'plant',tiles,200,0))
+        assert(not client:authorizeTile('TEST',1,1,'plant'))
+        """)
+
     def test_root_authorization_cannot_move_to_another_owned_tile(self):
         l=load();l.execute("""
         client:reserveWork('TEST',8622,'harvest',tiles,0,0)

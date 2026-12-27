@@ -13,6 +13,27 @@ test('reservation sizes, PNB threshold and leases are bounded',()=>{
   assert.deepEqual(positions([{x:1,y:2},{x:1,y:2}]),[{x:1,y:2,key:'1,2'}]);
   assert.throws(()=>positions([{x:0,y:299}]));assert.throws(()=>positions({}));
 });
+test('existing reservation ledger avoids an upsert on availability checks and keeps CAS on writes',async()=>{
+ let doc={_id:'G:FARM',revision:1,holds:[],cooling:[],recent:[]},reads=0,upserts=0,writes=0;
+ const collection={
+  async findOne(){reads++;return structuredClone(doc)},
+  async updateOne(){upserts++;throw Error('existing ledger must not upsert')},
+  async findOneAndUpdate(q,u){assert.equal(q.revision,doc.revision);writes++;doc={...doc,...u.$set,revision:doc.revision+1};return structuredClone(doc)}
+ };
+ const store=new TileReservationStore({db:{collection:()=>collection},prefix:'test_'},{clock:()=>1000});
+ const ctx={id:'G:FARM',cfg:{generation:'G'},farm:'FARM',settings:workSettings({})};
+ assert.deepEqual(await store.change(ctx,()=>({reply:{granted:false}})),{granted:false});
+ assert.equal(reads,1);assert.equal(upserts,0);assert.equal(writes,0);
+ await store.change(ctx,doc=>{doc.holds.push({token:'T',lease_until:2000,tiles:[]});return{write:true,reply:{granted:true}}});
+ assert.equal(writes,1);assert.equal(doc.revision,2);assert.equal(upserts,0);
+});
+
+test('lease replies expose absolute expiry so slow replies cannot extend local ownership',()=>{
+ const store=new TileReservationStore({db:{collection:()=>({})},prefix:'test_'},{clock:()=>1000});
+ const reply=store.reply({id:'G:FARM',farm:'FARM',crop:8706,settings:{renew_ms:30000}},{token:'T',owner:1,kind:'harvest',tiles:[{x:1,y:1}],lease_until:121000},1000);
+ assert.equal(reply.lease_until_ms,121000);assert.equal(reply.remaining_ms,120000);
+});
+
 test('worker handler rejects the old root-only protocol',async()=>{
   process.env.ROTATION_BOT_TOKEN='draft-test-token-1234567890123456';
   const handler=createWorkerHandler(async()=>({control:{},reservations:{}}))
@@ -62,7 +83,7 @@ test('real Mongo tile reservations: disjoint batches, recovery and cleanup',{ski
     });
     await t.test('expired leases cannot renew and handover respects settling',async()=>{
       await reset();const only=[{x:5,y:3}],h=await store.reserve_work(raw(1,{tiles:only}));
-      now+=31000;await assert.rejects(store.renew_work(raw(1,{resource:h.resource,token:h.token})),e=>e.status===409);
+      now=h.lease_until_ms+1000;await assert.rejects(store.renew_work(raw(1,{resource:h.resource,token:h.token})),e=>e.status===409);
       assert.equal((await store.reserve_work(raw(2,{tiles:only}))).granted,false);
       now+=3000;assert.equal((await store.reserve_work(raw(2,{tiles:only}))).granted,true);
       await assert.rejects(store.release_work(raw(1,{resource:h.resource,token:h.token})),e=>e.status===409);

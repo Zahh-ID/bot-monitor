@@ -5,11 +5,15 @@ return function(self)
  local function key(x,y)return x..","..y end
  local function settings()
   local s=self.remoteConfig.settings.work or{}
-  return {lease_ms=s.lease_ms or 30000,renew_ms=s.renew_ms or 8000,settle_ms=s.settle_ms or 3000,max_tiles=s.max_tiles or 200,pnb_blocks=s.pnb_blocks or 180}
+  return {lease_ms=s.lease_ms or 120000,renew_ms=s.renew_ms or 30000,settle_ms=s.settle_ms or 3000,max_tiles=s.max_tiles or 200,pnb_blocks=s.pnb_blocks or 180}
  end
  local function install(r,world,item)
   if type(r.tiles)~="table"or type(r.token)~="string"or type(r.resource)~="string"or type(r.remaining_ms)~="number"then self.healthy=false;return nil end
-  local w={world=world,item_id=item,resource=r.resource,token=r.token,tiles=r.tiles,owned={},completed={},done={},deadline=self.elapsed+math.max(0,r.remaining_ms-2000),renewAt=self.elapsed+(r.renew_ms or settings().renew_ms)}
+  local remaining=r.remaining_ms
+  local serverNow=self:serverNow()
+  if type(r.lease_until_ms)=="number"and serverNow then remaining=math.min(remaining,math.max(0,r.lease_until_ms-serverNow))end
+  if remaining<=2000 then self.work=nil;return nil end
+  local w={world=world,item_id=item,resource=r.resource,token=r.token,tiles=r.tiles,owned={},completed={},done={},deadline=self.elapsed+math.max(0,remaining-2000),renewAt=self.elapsed+(r.renew_ms or settings().renew_ms)}
   for _,p in ipairs(r.tiles)do w.owned[key(p.x,p.y)]=true end
   self.work=w;return w
  end
@@ -73,7 +77,7 @@ return function(self)
   if not w or w.world~=world or not w.owned[k]then return end
   w.owned[k]=nil;w.done[k]=true;w.completed[#w.completed+1]={x=x,y=y}
   if not next(w.owned)then self:releaseWork()
-  elseif #w.completed>=20 and self.elapsed>=self.nextWorkRequest then self:renewWork()end
+  end -- completions travel with the scheduled lease renewal; no HTTP per 20 tiles
  end
  function self:rootReady(world,x,y)return self:authorizeTile(world,x,y-1,'root')end
  function self:beginRoot(world,x,y)
