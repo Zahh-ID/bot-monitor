@@ -8,6 +8,7 @@ SETUP=r'''
 BotStatus={online=1};Event={game_message=1};clock=0;hooks={};actions={};logs={}
 world='FARM';phase='harvesting_tree';malady='Gem Cuts';recovering=false
 bot={status=1,x=10,y=10,auto_collect=true}
+setmetatable(bot,{__index=function(_,k)if k=='malady'then return ({['Gem Cuts']=2,['Torn Punching Muscle']=1,['Brainworms']=8})[malady]or 0 end end})
 function addEvent(k,f)hooks[k]=f end
 function removeEvent(k)hooks[k]=nil end
 function bot:getWorld()return{name=world,getTile=function()return{fg=0,bg=0}end}end
@@ -87,41 +88,41 @@ def load():
 
 
 class AutoCureTests(unittest.TestCase):
-    def test_normal_status_check_only_on_confirmed_world_changes(self):
+    def test_native_farming_check_has_no_chat_wait_or_world_change_requirement(self):
         l=load();l.execute("""
-        malady=nil;assert(not cure:check());local n=#actions
-        clock=599999;assert(not cure:check()and #actions==n)
-        clock=600000;assert(not cure:check()and #actions==n)
-        world='NEXT';arrivalPending=true;assert(not cure:check()and #actions==n)
-        world='EXIT';arrivalPending=false;assert(not cure:check()and #actions==n)
-        world='NEXT';assert(not cure:check()and #actions==n+1)
-        assert(not cure:check()and #actions==n+1)
-        world='FARM';assert(not cure:check()and #actions==n+2)
+        malady=nil
+        for i=1,1000 do assert(not cure:check())end
+        assert(clock==0 and #actions==0)
+        malady='Gem Cuts';assert(cure:check())
+        assert(clock==0 and #actions==0,'native detection sent chat or waited')
+        bot.status=26;assert(not cure:check());bot.status=1
+        bot.malady=0;assert(not cure:check())
         """)
     def test_only_requested_maladies_start_cure(self):
         for name,wanted in [('Gem Cuts',True),('Torn Punching Muscle',True),('Brainworms',False),(None,False)]:
             l=load();l.globals().malady=name
             self.assertEqual(l.eval('cure:check()'),wanted)
 
-    def test_recovering_does_not_start_route(self):
-        l=load();l.execute('recovering=true;assert(not cure:check())')
-
-    def test_status_polling_no_reply_is_bounded_and_not_spammed(self):
+    def test_unknown_native_malady_never_falls_back_to_status_chat(self):
         l=load();l.execute("""
-        noReply=true;assert(not cure:check()and clock==10000)
+        bot.malady=false
         for i=1,1000 do assert(not cure:check())end
-        assert(#actions==1)
+        assert(#actions==0 and clock==0)
         """)
 
     def test_route_verified_every_cure_and_never_enables_auto_fish(self):
         l=load();l.execute("""
         assert(cure:check());cure:run()
         assert(world=='BPJS'and bot.x==73 and bot.y==26 and not bot.auto_collect)
+        local checked=false;for _,a in ipairs(actions)do if a[1]=='status'then assert(a[2]=='BPJS'and a[3]==73 and a[4]==26);checked=true end end
+        assert(checked,'BPJS cure hook/status confirmation was removed')
         local enters={};for _,a in ipairs(actions)do if a[1]=='enter'then enters[#enters+1]=a end end
         assert(#enters==3 and enters[1][3]==3 and enters[1][4]==52)
         assert(enters[2][2]=='WATER'and enters[2][3]==28 and enters[2][4]==35)
         assert(enters[3][3]==9 and enters[3][4]==52 and enters[3][5]==1)
         world='FARM';bot.x=10;bot.y=10
+        assert(not cure:check(),'stale native malady repeated a hook-confirmed cure')
+        malady=nil;assert(not cure:check());malady='Gem Cuts'
         assert(cure:check());cure:run()
         local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
         assert(warps==2 and bot.auto_fish==nil)

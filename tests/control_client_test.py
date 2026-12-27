@@ -45,6 +45,23 @@ def load():
     lua.execute("client=factory({url='http://localhost:3200',token='test-token'})")
     return lua
 class ClientTests(unittest.TestCase):
+    def test_startup_allows_slow_render_but_farming_retains_ten_second_timeout(self):
+        l=load();l.execute("""
+        local create=HttpClient.new
+        HttpClient.new=function()
+         local h=create();local request=h.request
+         function h:request()
+          local payload=JSON.decode(self.content)
+          assert(self.timeout==(payload.action=='register'and 30 or 10))
+          return request(self)
+         end
+         return h
+        end
+        client:initialConfig()
+        server.fail=true;client:advance(3000);client:sync(true)
+        assert(client.retryError:find('error=1',1,true)and client.retryError:find('timeout=10s',1,true))
+        """)
+
     def test_retry_and_skip_are_acknowledged_only_after_safe_application(self):
         l=load();l.execute("""
         client:initialConfig();server.commands={{_id='skip1',seq=1,action='skip'}}

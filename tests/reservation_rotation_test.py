@@ -100,6 +100,28 @@ class DraftRotationTests(unittest.TestCase):
         assert(cured and reacquired and closed and current==farm)
         """)
 
+    def test_unavailable_farm_advances_after_home_pnb_without_returning_to_failed_farm(self):
+        l=load();l.execute("""
+        local nextWorld=makeWorld('NEXT');cfg.farms={'FARM|COKZAHH|8623','NEXT|COKZAHH|8623'}
+        function farm:hasAccess()return 0 end
+        inventory[8622]=3
+        ROTATION_CURE_FACTORY=function()return{check=function()return false end,close=function()end}end
+        local warp=bot.warp;local homeEntered=false;local say=bot.say
+        function bot:say(text)homeEntered=true;return say(self,text)end
+        function bot:warp(n,door)
+         if homeEntered and n=='FARM'then error('RETURNED_TO_FAILED_FARM')end
+         if n=='NEXT'then
+          assert(inventory[8622]==0 and homeEntered,'skipped without preserving/PNBing carried blocks')
+          error('TEST_NEXT_FARM_REACHED')
+         end
+         return warp(self,n,door)
+        end
+        local ok,err=pcall(api.run)
+        assert(not ok and tostring(err):find('TEST_NEXT_FARM_REACHED',1,true),tostring(err))
+        local skipped=false;for _,line in ipairs(logs)do if line:find('Skipping farm FARM',1,true)then skipped=true end end
+        assert(skipped and not remote.work)
+        """)
+
     def test_complete_tree_root_replant_flow_only_acts_on_owned_tiles(self):
         l=load();l.execute("""
         local done=false

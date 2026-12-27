@@ -64,21 +64,82 @@ class ManagedRotationTests(unittest.TestCase):
         api.scan();assert(remote.healthKnown.FARM.code=='ok')
         """)
 
-    def test_door_health_marks_five_completed_failures_then_clears_on_success(self):
-        l=load("""
-        remote.healthKnown={};doorReports={}
+    def test_five_failed_farm_doors_skip_then_access_can_recover(self):
+        l=load();l.execute("""
+        remote.healthKnown={};doorReports={};local tries=0;local warp=bot.warp
         function remote:healthState(n,code,detail,extra)
          self.healthKnown[n]={code=code};doorReports[#doorReports+1]={code=code,attempts=extra and extra.attempts}
         end
-        local warp=bot.warp;local tries=0
+        farm:getTile(4,4).fg=6
+        function bot:warp(n,door)if n=='FARM'then tries=tries+1 end;return warp(self,n,door)end
+        local ok,err=pcall(api.farm)
+        assert(not ok and err==api.skipError and err.world=='FARM')
+        assert(tries==5 and remote.healthKnown.FARM.code=='door_failed')
+        farm:getTile(4,4).fg=0;api.farm()
+        assert(remote.healthKnown.FARM.code=='ok')
+        """)
+
+    def test_all_denied_plots_skip_before_seed_trip_or_movement(self):
+        l=load();l.execute("""
+        function farm:hasAccess()return 0 end
+        local before=#actions
+        local ok,err=pcall(api.pass)
+        assert(not ok and err==api.skipError and err.reason=='no accessible farm plots')
+        assert(#actions==before,'denied plots triggered movement or a storage trip')
+        """)
+
+    def test_partial_access_continues_working_accessible_plots(self):
+        l=load();l.execute("""
+        function farm:hasAccess(x,y)return x==2 and 2 or 0 end
+        local ok,err=pcall(api.pass)
+        assert(ok,'partial access must not skip the whole farm')
+        """)
+
+    def test_explicit_owner_ban_skips_exit_without_waiting_five_attempts(self):
+        l=load();l.execute("""
+        local warp=bot.warp;local sent=false
+        farm:getTile(4,4).fg=6
         function bot:warp(n,door)
-         if n=='FARM'then tries=tries+1;farm:getTile(4,4).fg=tries<=5 and 6 or 0 end
+         warp(self,n,door)
+         if n=='FARM'then
+          current={name='EXIT'}
+          hooks[Event.variantlist]({get=function(_,i)return{getString=function()return i==0 and 'OnConsoleMessage' or "Oh no! You've been banned from that world by its owner!"end}end})
+         end
+        end
+        local ok,err=pcall(api.farm)
+        assert(not ok and err==api.skipError and err.reason=='banned by world owner')
+        """)
+
+    def test_minimum_level_refusal_skips_only_the_named_farm(self):
+        l=load();l.execute("""
+        local warp=bot.warp
+        farm:getTile(4,4).fg=6
+        function bot:warp(n,door)
+         warp(self,n,door)
+         if n=='FARM'then
+          hooks[Event.variantlist]({get=function(_,i)return{getString=function()return i==0 and 'OnConsoleMessage' or "Players lower than level 123 can't enter FARM."end}end})
+         end
+        end
+        local ok,err=pcall(api.farm)
+        assert(not ok and err==api.skipError and err.reason=='minimum entry level 123')
+        """)
+
+    def test_storage_failure_never_skips_the_farm(self):
+        l=load();l.execute("""
+        local warp=bot.warp;local tries=0;local checkpoints=0
+        inventory[8623]=200
+        function bot:warp(n,door)
+         if n=='STORE'then
+          tries=tries+1
+          current=storage;bot.x=6;bot.y=3
+          if tries>=6 then error('TEST_STORAGE_STILL_RETRYING')end
+          return
+         end
          return warp(self,n,door)
         end
-        """)
-        l.execute("""
-        local red=false;for _,r in ipairs(doorReports)do if r.code=='door_failed'then assert(r.attempts>=5);red=true end end
-        assert(red and remote.healthKnown.FARM.code=='ok')
+        local ok,err=pcall(api.store)
+        assert(not ok and tostring(err):find('TEST_STORAGE_STILL_RETRYING',1,true),tostring(err))
+        assert(err~=api.skipError and inventory[8623]==200)
         """)
 
     def test_home_cleanup_hits_once_per_tile_per_sweep_including_background(self):

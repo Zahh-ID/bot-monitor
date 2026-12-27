@@ -62,16 +62,17 @@ return function(ctx)
   return status
  end
  function self:check()
-  if self.routing or self.checking then return false end
-  local destination=ctx.arrival()
-  if not destination or destination==self.lastCheckedWorld then return false end
-  -- The caller exposes only fully synchronized arrivals, not EXIT/retries.
-  self.lastCheckedWorld=destination;self.checking=true
-  local st=statusCheck()
-  self.checking=false
-  if not st then return false end
-  self.lastStatus=st
-  return cures[st.malady]==true and not st.recovering
+  -- Farming uses the native value only: no chat, event wait, HTTP or sleep.
+  -- BPJS still uses statusCheck()/the existing hook to confirm the cure.
+  if self.routing or bot.status~=BotStatus.online then return false end
+  local ok,id=pcall(function()return bot.malady end)
+  if not ok or type(id)~='number'or id<0 or id%1~=0 then return false end
+  if self.curedNativeId then
+   if id==self.curedNativeId then return false end
+   self.curedNativeId=nil -- wait for the native value to reflect the hook-confirmed cure
+  end
+  self.lastStatus={malady=id,name=id==1 and'Torn Punching Muscle'or id==2 and'Gem Cuts'or nil}
+  return cures[id]==true
  end
  local function pathSteps(x,y)
   -- Copy coordinates before yielding: never retain native path-node userdata
@@ -191,6 +192,7 @@ return function(ctx)
    wait(20000)
    local st=statusCheck()
    if st and not cures[st.malady]then
+    self.curedNativeId=self.lastStatus and self.lastStatus.malady
     self.lastStatus=st;ctx.log('Cure confirmed; returning to assigned farm');return
    end
   end

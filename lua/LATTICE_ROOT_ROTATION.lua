@@ -30,6 +30,12 @@ local elapsed=0
 local cureMonitor,curing
 local cureInterrupt={}
 local visitInterrupt={}
+local farmSkipInterrupt={}
+local pendingFarmSkip,farmEntryAttempt,entryDenied,scanDenied
+local function skipFarm(reason)
+ farmSkipInterrupt.world=FARM;farmSkipInterrupt.index=currentFarmIndex;farmSkipInterrupt.reason=reason
+ error(farmSkipInterrupt,0)
+end
 local pendingVisit
 local entryFailures={}
 local expected,synced,warpAt=nil,nil,-10000
@@ -147,9 +153,22 @@ local function loaded(n)
  if not ok then return false,"native world data pending" end
  return complete,reason
 end
+-- Record only refusals belonging to an actual farm join; storage/cure
+-- dialogs and unrelated console/HTTP failures cannot skip a farm.
+if Event.variantlist then addEvent(Event.variantlist,function(v)
+ local ok,kind,text=pcall(function()return v:get(0):getString(),v:get(1):getString()end)
+ local attempt=farmEntryAttempt
+ if not ok or kind~="OnConsoleMessage"or type(text)~="string"or not attempt or attempt.world~=FARM then return end
+ text=text:gsub("`.",""):gsub("\226\128\153","'")
+ local lower=text:lower()
+ local level,world=text:upper():match("PLAYERS%s+LOWER%s+THAN%s+LEVEL%s+(%d+)%s+CAN'T%s+ENTER%s+([A-Z0-9]+)")
+ if world==attempt.world then entryDenied={world=world,reason="minimum entry level "..level}
+ elseif lower:find("you've been banned from that world",1,true)then entryDenied={world=attempt.world,reason="banned by world owner"}end
+end)end
 local function enter(n,door)
  if REMOTE and name()~=n:upper()then REMOTE:releaseRoot()end
  n=n:upper();door=door or "";expected={world=n,door=door}
+ if n~=FARM then farmEntryAttempt=nil;entryDenied=nil end
  local function ready()
   local complete,reason=loaded(n)
   if not complete then return false,reason end
@@ -169,20 +188,28 @@ local function enter(n,door)
  while true do
   local wasOffline=not online()
   REMOTE:checkpoint();waitOnline()
-  if wasOffline or attemptOfflineEpoch~=(REMOTE.offlineEpoch or 0)then attemptSentAt=nil end
+  if wasOffline or attemptOfflineEpoch~=(REMOTE.offlineEpoch or 0)then
+   attemptSentAt=nil;farmEntryAttempt=nil;entryDenied=nil;attemptOfflineEpoch=REMOTE.offlineEpoch or 0
+  end
+  if n==FARM and entryDenied and entryDenied.world==n then
+   health(n,"door_failed",entryDenied.reason,{kind="farm"});skipFarm(entryDenied.reason)
+  end
   local complete,reason=ready()
   if complete then
    REMOTE:setPhase("world_sync")
    pause(2000)
-   if ready()then synced=n;arrivalEpoch=arrivalEpoch+1;entryFailures[n]=0;clearHealth(n,"door_failed");log("World ready: "..n);REMOTE:setPhase(previousPhase);checkCureArrival();if present(n)then return end end
+   if ready()then farmEntryAttempt=nil;entryDenied=nil;synced=n;arrivalEpoch=arrivalEpoch+1;entryFailures[n]=0;clearHealth(n,"door_failed");log("World ready: "..n);REMOTE:setPhase(previousPhase);checkCureArrival();if present(n)then return end end
   end
   local current=name()
   local atTarget=present(n)
   local position=atTarget and tile(bot.x,bot.y)
   local needsDoor=door~=""and position and position.fg==6
-  if attemptSentAt and elapsed-attemptSentAt>=10000 and online()and current~=""and current~="EXIT"and tile(bot.x,bot.y)then
+  if attemptSentAt and elapsed-attemptSentAt>=10000 and online()and current~=""and current~="EXIT"and tile(bot.x,bot.y)and(not atTarget or needsDoor)then
    entryFailures[n]=(entryFailures[n]or 0)+1;attemptSentAt=nil
-   if entryFailures[n]>=5 then health(n,"door_failed","Five completed online entry attempts failed; still outside the configured door",{attempts=entryFailures[n],kind=n==FARM and"farm"or"storage"})end
+   if entryFailures[n]>=5 then
+    health(n,"door_failed","Five completed online entry attempts failed; still outside the configured door",{attempts=entryFailures[n],kind=n==FARM and"farm"or"storage"})
+    if n==FARM then skipFarm("five failed door-entry attempts")end
+   end
   end
   if atTarget and not needsDoor then
    REMOTE:setPhase("world_sync")
@@ -193,11 +220,15 @@ local function enter(n,door)
    if current==""or current=="EXIT"then exitSince=exitSince or elapsed else exitSince=nil end
    local nativeReady=not exitSince or elapsed-exitSince>=10000
    if online()and nativeReady and elapsed-warpAt>=math.max(10000,native("warp"))then
+    farmEntryAttempt=n==FARM and{world=n}or nil;entryDenied=nil
     bot:warp(n,door);warpAt=elapsed;attemptSentAt=elapsed;attemptOfflineEpoch=REMOTE.offlineEpoch or 0
     log("Warp request: "..n..(door~=""and"|"..door or""))
    end
   end
-  pause(100)
+  if farmEntryAttempt and(not atTarget or needsDoor)then
+   listenEvents(1);elapsed=elapsed+1000;REMOTE:advance(1000)
+   if not curing and REMOTE.visitAction then error(visitInterrupt,0)end
+  else pause(100)end
  end
 end
 local function guard()
@@ -718,7 +749,7 @@ end
 local function scanPlots(stage)
  if not cropLevelAllowed()then return{},0 end
  farm();local result,empty={},0
- local checked,allowed=0,0
+ local checked,allowed=0,0;scanDenied=false
  local summary={world=FARM,item_id=BLOCK,trees=0,ready=0,growing=0,empty=0,mature_roots=0,timing_samples=0,stage=stage or"scan"}
  local duration=GROW_TIMES[BLOCK]
  local remainingTotal,firstReady,lastReady=0,nil,nil
@@ -755,6 +786,7 @@ local function scanPlots(stage)
    end
   end
  end
+ scanDenied=checked>0 and allowed==0
  if checked>0 then
   health(FARM,allowed==0 and"no_access"or allowed<checked and"partial_access"or"ok",allowed.." of "..checked.." plots accessible using world:hasAccess(x,y)")
  end
@@ -1037,7 +1069,7 @@ local function pnb()
    note("Home PNB pending; retaining job at "..tostring(homeWorld).." instead of returning to farm")
    pause(1000);return false
   end
-  clearHomePNBTiles();farm();return ok
+  clearHomePNBTiles();if not pendingFarmSkip then farm()end;return ok
  end
  while true do
   local worked,changed=false,false
@@ -1171,7 +1203,11 @@ local function farmPass()
  if count(BLOCK)>=pnbLimit()then
   REMOTE:releaseWork();pnb();return false
  end
- if not visitQueue then visitQueue=scanPlots();log("Farm visit: "..FARM.."; candidate plots="..#visitQueue)end
+ if not visitQueue then
+  visitQueue=scanPlots()
+  if scanDenied then skipFarm("no accessible farm plots")end
+  log("Farm visit: "..FARM.."; candidate plots="..#visitQueue)
+ end
  local function pendingLists()
   local planting,harvesting={},{}
   for _,p in ipairs(visitQueue)do if not p.done then
@@ -1235,11 +1271,11 @@ local function farmPass()
  REMOTE:releaseWork();return true
 end
 
-local function nextFarm()
+local function nextFarm(outcome,skipUnavailable)
  -- Capture a complete live tree snapshot before any storage/home departure.
  -- Every worker scans the whole farm; the dashboard selects the newest scan,
  -- never adds multiple workers' counts together.
- if present(FARM)then scanPlots("leaving")end
+ if not skipUnavailable and present(FARM)then scanPlots("leaving")end
  visitQueue=nil;visitFilling=nil;seedStockEmpty=false
  local previous=FARM
  local nextConfig,nextIndex=CONFIG,currentFarmIndex%#CONFIG.farms+1
@@ -1265,9 +1301,11 @@ local function nextFarm()
  CONFIG=nextConfig
  if nextIndex~=currentFarmIndex or configChanged then
   log("Farm pass finished: "..previous.."; next="..nextIndex.."/"..#CONFIG.farms)
+  pendingFarmSkip=nil;farmEntryAttempt=nil;entryDenied=nil;expected=nil;synced=nil
   initialize(nextIndex)
   if cropLevelAllowed()then farm()end
  else
+  pendingFarmSkip=nil;farmEntryAttempt=nil;entryDenied=nil;expected=nil;synced=nil
   if cropLevelAllowed()then farm();note("Farm pass finished; waiting for ready trees")end
   pause(500)
  end
@@ -1301,7 +1339,11 @@ local function run()
  log("Starting rotation at farm "..currentFarmIndex.."/"..#CONFIG.farms.."; shared plots; home PNB for every block and every bot; worker "..position)
  while true do
   local ok,err=xpcall(function()
-   if pendingVisit then
+   if pendingFarmSkip then
+    REMOTE:releaseRoot()
+    if(count(BLOCK)>0 or pnbPending)and not pnb()then pause(500);return end
+    nextFarm("skipped",true)
+   elseif pendingVisit then
     REMOTE:releaseRoot()
     if pendingVisit.action=="skip"and(count(BLOCK)>0 or pnbPending)and not pnb()then pause(500);return end
     local request=pendingVisit;pendingVisit=nil
@@ -1310,22 +1352,25 @@ local function run()
     REMOTE:finishVisitAction(request)
    elseif farmPass()then nextFarm()end
    pause(100)
-  end,function(e)if e==cureInterrupt or e==visitInterrupt then return e end;return debug.traceback(e,2)end)
+  end,function(e)if e==cureInterrupt or e==visitInterrupt or e==farmSkipInterrupt then return e end;return debug.traceback(e,2)end)
   if not ok then
-   if err==visitInterrupt then pendingVisit=REMOTE:takeVisitAction()
+   if err==farmSkipInterrupt then
+    pendingFarmSkip={world=err.world,index=err.index,reason=err.reason}
+    farmEntryAttempt=nil;entryDenied=nil;expected=nil;synced=nil;visitQueue=nil
+    log("Skipping farm "..err.world..": "..err.reason.."; next assigned farm")
+   elseif err==visitInterrupt then pendingVisit=REMOTE:takeVisitAction()
    elseif err==cureInterrupt then
     curing=true;expected=nil;synced=nil
     cureMonitor:run()
     visitQueue=nil;visitFilling=nil -- fresh tile data and reservations after returning
-    farm()
-    curing=false
+    curing=false -- next protected farm pass performs re-entry and can skip a failed farm
    else cureMonitor:close();error(err,0)end
   end
  end
 end
 if rawget(_G,"LATTICE_ROTATION_TEST")then
  return{config=CONFIG,initialize=initialize,run=run,farm=farm,service=plotService,harvestRoot=harvestRoot,
-  scan=scanPlots,pnb=pnb,clearHomePNBTiles=clearHomePNBTiles,selectPNBStand=selectPNBStand,getPNBSlots=function()return pnbSlots end,pass=farmPass,fillEmpty=fillEmptyPlots,nextFarm=nextFarm,store=storeProfits,fetch=fetchSeeds,pause=pause,
+  skipError=farmSkipInterrupt,scan=scanPlots,pnb=pnb,clearHomePNBTiles=clearHomePNBTiles,selectPNBStand=selectPNBStand,getPNBSlots=function()return pnbSlots end,pass=farmPass,fillEmpty=fillEmptyPlots,nextFarm=nextFarm,store=storeProfits,fetch=fetchSeeds,pause=pause,
   buyGrowSpray=buyGrowSpray,getCutting=function()return CUTTING end,getStand=function()return stand end,
   getItems=function()return{block=BLOCK,seed=SEED,root=ROOT,mature=MATURE,cutting=CUTTING,farm=FARM,door=FARM_DOOR,farmIndex=currentFarmIndex,position=position,seedStorage=seedStorage.world}end}
 end
