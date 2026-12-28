@@ -3,8 +3,8 @@ import StorageDestinations from'./storage-destinations.jsx';
 import PackDropList from'./pack-drop-list.jsx';
 import{useState}from'react';
 import{CROPS}from'../lib/catalog.mjs';
-import{assignedFarms,botTitle,durationText,farmHealth,farmObservation,farmTiming,growthDuration,itemDetails,phaseLabel}from'../lib/dashboard-model.mjs';
-import{Badge,BotStatus,Button,CommandButtons,Commands,Empty,Field,Item,JsonEditor,Modal,Secret,Sprite,Toggle,fmt,time,usePreference}from'./dashboard-ui.jsx';
+import{assignedFarms,botTitle,durationText,farmHealth,farmObservation,farmTiming,growthDuration,phaseLabel}from'../lib/dashboard-model.mjs';
+import{Badge,BotStatus,Button,CommandButtons,Commands,Empty,Field,Item,JsonEditor,Modal,Secret,Sprite,Toggle,catalogItemName,fmt,time,useItemCatalog,usePreference}from'./dashboard-ui.jsx';
 const crop=id=>CROPS.find(c=>c.id===Number(id)||c.seed===Number(id));
 const newId=()=>globalThis.crypto.randomUUID();
 function FarmSummary({farm,bots,now,expanded=false}){
@@ -49,11 +49,10 @@ export function BotView({draft,data,editing,edit,onEdit,onCommand,busy}){
 }
 
 export function StorageView({draft,data,editing,edit,onEdit}){
- const[search,setSearch]=usePreference('storage-search','');
- return <><StorageDestinations draft={draft} editing={editing} edit={edit} onEdit={onEdit}/>
- <PackDropList draft={draft} editing={editing} edit={edit} onEdit={onEdit}/><section className="panel"><div className="panel-head"><div><h2>Last observed stock</h2><p>Complete snapshots are never summed across bots. Older scans cannot overwrite newer ordered observations.</p></div></div><div className="view-toolbar"><Field label="Find world or item" value={search} onChange={setSearch}/><Badge>Observations, not a live inventory guarantee</Badge></div><div className="observed-grid">{data.storage.filter(s=>(s._id+' '+Object.keys(s.items).map(id=>itemDetails(id).name).join(' ')).toLowerCase().includes(search.toLowerCase())).map(s=>{const age=data.server_time-new Date(s.observed_at).getTime(),contested=new Date(s.contested_until).getTime()>data.server_time;return <article className={'storage-observation '+(contested?'issue-amber':'')} key={s._id}><div className="card-title"><div><h3>{s._id}</h3><small>Observed {time(s.observed_at)}</small></div><Badge tone={contested?'amber':age>60000?'amber':'green'}>{contested?'Concurrent changes':age>60000?'Stale observation':'Recent observation'}</Badge></div><p className="muted">Reporter: #{s.bot_index} · {s.reporter_name||'Name unavailable'} · {fmt(s.stacks)} stacks</p>{!s.ordered&&<p className="annotation">Legacy runner: scan time is unknown. Update its Lua for ordered observations.</p>}{contested&&<p className="annotation">Nearby scans disagree while bots are moving items. This is the newest scan, not a settled count.</p>}<div className="stock-items">{Object.entries(s.items).filter(([id])=>!search||s._id.toLowerCase().includes(search.toLowerCase())||itemDetails(id).name.toLowerCase().includes(search.toLowerCase())).map(([id,n])=><Item key={id} id={id} count={n}/>)}</div></article>})}</div>{!data.storage.length&&<Empty>A worker's next completed storage visit will provide the first observation.</Empty>}</section>
- <section className="panel"><div className="panel-head"><div><h2>Confirmed storage transfers</h2><p>Inventory receipts reported by the updated worker. These do not replace a full stock scan.</p></div></div><div className="health-list">{data.bots.flatMap(b=>b.recent_transfers||[]).filter(t=>(t.world+' '+itemDetails(t.item_id).name).toLowerCase().includes(search.toLowerCase())).sort((a,b)=>new Date(b.at)-new Date(a.at)).slice(0,10).map(t=><div key={t.id}><Sprite id={t.item_id}/><b>{t.kind==='drop'?'Stored':'Picked up'} {fmt(t.amount)} {itemDetails(t.item_id).name}</b><small>{t.world} · #{t.bot_index} {t.bot_name||''} · {time(t.at)}</small></div>)}</div>{!data.bots.some(b=>b.recent_transfers?.length)&&<Empty>No confirmed storage transfers reported yet.</Empty>}</section>
-
+ const names=useItemCatalog();
+ return <><StorageDestinations draft={draft} data={data} editing={editing} edit={edit} onEdit={onEdit}/>
+ <PackDropList draft={draft} editing={editing} edit={edit} onEdit={onEdit}/>
+ <section className="panel"><div className="panel-head"><div><h2>Confirmed storage transfers</h2><p>Inventory receipts reported by the updated worker. These do not replace a full stock scan.</p></div></div><div className="health-list">{data.bots.flatMap(b=>b.recent_transfers||[]).sort((a,b)=>new Date(b.at)-new Date(a.at)).slice(0,10).map(t=><div key={t.id}><Sprite id={t.item_id}/><b>{t.kind==='drop'?'Stored':'Picked up'} {fmt(t.amount)} {catalogItemName(t.item_id,names)}</b><small>{t.world} · #{t.bot_index} {t.bot_name||''} · {time(t.at)}</small></div>)}</div>{!data.bots.some(b=>b.recent_transfers?.length)&&<Empty>No confirmed storage transfers reported yet.</Empty>}</section>
  </>;
 }
 

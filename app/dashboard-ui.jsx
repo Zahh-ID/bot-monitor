@@ -4,13 +4,17 @@ import{ACTION_SPRITES,botTitle,itemDetails,phaseLabel}from'../lib/dashboard-mode
 export const fmt=n=>Number.isFinite(n)?n.toLocaleString():'—';
 export const time=d=>d?new Date(d).toLocaleString():'Not observed';
 export function usePreference(key,initial){const[v,setV]=useState(initial);useEffect(()=>{try{const s=sessionStorage.getItem('root-view-'+key);if(s!==null)setV(JSON.parse(s))}catch{}},[key]);return[v,next=>setV(old=>{const value=typeof next==='function'?next(old):next;try{sessionStorage.setItem('root-view-'+key,JSON.stringify(value))}catch{}return value})]}
-export function Sprite({id,size=28,label=''}){if(!id)return null;return <img className="gt-sprite" src={'/sprites/'+id+'.png'} alt={label} width={size} height={size} loading="lazy" onError={e=>{e.currentTarget.style.visibility='hidden'}}/>}
+let catalogPromise;
+export function loadItemCatalog(){return catalogPromise??=(fetch('/item-names.json',{cache:'force-cache'}).then(r=>{if(!r.ok)throw Error('Item catalogue unavailable');return r.json()}).catch(e=>{catalogPromise=null;throw e}))}
+export function useItemCatalog(){const[names,setNames]=useState({});useEffect(()=>{let active=true;loadItemCatalog().then(value=>{if(active)setNames(value)}).catch(()=>{});return()=>{active=false}},[]);return names}
+export function catalogItemName(id,names={}){const info=itemDetails(id);if(!info.unknown)return info.name;return names[id]||names[String(id)]||('Item '+id)}
+export function Sprite({id,size=28,label=''}){if(!id)return null;return <img className="gt-sprite" src={'/sprites/'+id+'.png'} alt={label} width={size} height={size} loading="lazy" onError={e=>{const img=e.currentTarget;if(img.dataset.fallback!=='1'){img.dataset.fallback='1';img.src='https://cdn.growtopiawiki.com/sprites/'+id+'.png';return}img.style.visibility='hidden'}}/>}
 export function Badge({children,tone=''}){return <span className={'badge '+tone}>{children}</span>}
 export function Button({sprite,children,...props}){return <button {...props}>{sprite&&<Sprite id={sprite} size={20}/>}{children}</button>}
 export function Field({label,value,onChange,type='text',...rest}){return <label className="field"><span>{label}</span><input {...rest} type={type} value={value??''} onChange={e=>onChange(type==='number'?(e.target.value===''?'':Number(e.target.value)):e.target.value)}/></label>}
 export function Toggle({checked,onChange,label,disabled=false}){return <label className="toggle"><input type="checkbox" disabled={disabled} checked={!!checked} onChange={e=>onChange(e.target.checked)}/><span className="switch"/><span>{label}</span></label>}
 export function Empty({children}){return <div className="empty"><p>{children}</p></div>}
-export function Item({id,count}){const info=itemDetails(id);return <span className="item-chip" title={info.name+' · Item ID '+id}><Sprite id={id}/><span>{info.name}{count!==undefined&&<b>{fmt(count)}</b>}</span></span>}
+export function Item({id,count}){const names=useItemCatalog(),name=catalogItemName(id,names);return <span className="item-chip" title={name+' · Item ID '+id}><Sprite id={id}/><span>{name}{count!==undefined&&<b>{fmt(count)}</b>}</span></span>}
 export function Secret({value}){const[shown,setShown]=useState(false),[copied,setCopied]=useState(false);return <span className="secret"><span>{!value?'No door ID':shown?value:'Door hidden'}</span>{value&&<><Button className="secret-button" onClick={()=>setShown(!shown)}>{shown?'Hide':'Reveal'}</Button><Button className="secret-button" onClick={async()=>{try{await navigator.clipboard.writeText(value);setCopied(true);setTimeout(()=>setCopied(false),1800)}catch{setCopied(false)}}}>{copied?'Copied':'Copy'}</Button></>}</span>}
 export function Modal({title,children,onClose,wide=false}){
  const ref=useRef(null),close=useRef(onClose);close.current=onClose;
