@@ -208,3 +208,12 @@ Storage shows configured destinations as ordered rows with Add storage, Edit, De
 The optional `settings.storage_destinations` list stores these rows. Saving validates every row and projects the active entries into the established `seed_storages` and `pack_storage` fields, preserving .5/.6 worker compatibility and per-bot destination overrides. Existing configurations are displayed as equivalent rows without an automatic database migration.
 
 Deletion changes the draft only and requires confirmation. Deleting the active entry selects its next enabled backup; a required purpose without a replacement blocks publishing. Live state updates preserve unsaved edits. This editor update does not restart bots, replace Lua or add worker HTTP calls; runner .6 remains current.
+
+
+### Growing-only farms advance during HTTP backoff (runner 2026-12-27.7)
+
+A newly entered farm is classified once before applying the coordinator retry gate. If it has no eligible harvest/plant/root plots, the runner completes normal output cleanup and advances to the cached next assignment without waiting for HTTP/claim recovery. It logs “No ready harvest/plant work …; next assigned farm”. Farms with actionable plots keep the existing reservation/API retry gate and do not repeat full scans while waiting. Root/plant/harvest actions still require their valid permits; no action delay or HTTP polling interval changed.
+
+### Farm bot limit from Settings (runner 2026-12-27.8)
+
+**Max bots per farm** is a global Settings value. `0` keeps farms unlimited. A published limit makes the server assign a farm with a free slot, so extra bots wait or move to the next assigned farm. Change the number on the Settings page and save; workers apply it at a safe transition. Runner `.8` is required for the limit. Older runners ignore farm claims.

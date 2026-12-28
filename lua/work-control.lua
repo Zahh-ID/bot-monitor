@@ -1,11 +1,51 @@
 -- Tile-reservation controller. Install on the native HTTP controller before rotation.
 return function(self)
  local bot=getBot()
- local baseCheckpoint,baseReleaseRoot=self.checkpoint,self.releaseRoot
+ local baseCheckpoint,baseReleaseRoot,baseError=self.checkpoint,self.releaseRoot,self.error
  local function key(x,y)return x..","..y end
  local function settings()
   local s=self.remoteConfig.settings.work or{}
-  return {lease_ms=s.lease_ms or 120000,renew_ms=s.renew_ms or 30000,settle_ms=s.settle_ms or 3000,max_tiles=s.max_tiles or 200,pnb_blocks=s.pnb_blocks or 180}
+  return {lease_ms=s.lease_ms or 120000,renew_ms=s.renew_ms or 30000,settle_ms=s.settle_ms or 3000,max_tiles=s.max_tiles or 200,pnb_blocks=s.pnb_blocks or 180,max_bots_per_farm=s.max_bots_per_farm or 0}
+ end
+ function self:farmClaimsEnabled()
+  return settings().max_bots_per_farm>0 and self.farmClaimsSupported==true
+ end
+ function self:claimFarm(afterFarmId,preferFarmId)
+  self:checkpoint()
+  if not self:farmClaimsEnabled()then return nil end
+  if not self.healthy or self.mode~='running'or self.elapsed<self.retryAt then return nil end
+  if self.farmClaim and self.farmClaim.deadline>self.elapsed and not afterFarmId and(not preferFarmId or self.farmClaim.farm_id==preferFarmId)then return self.farmClaim end
+  if self.elapsed<(self.nextFarmClaim or 0)then self.phase='waiting_farm';return nil end
+  self.farmSequence=(self.farmSequence or 0)+1
+  local request=self.instance:sub(-90)..':f:'..self.farmSequence
+  local r=self:request('claim_farm',{request_id=request,after_farm_id=afterFarmId,farm_id=preferFarmId})
+  if not r or r.unlimited then return nil end
+  if not r.granted then self.phase='waiting_farm';self.nextFarmClaim=self.elapsed+math.max(1000,r.retry_ms or 3000);return nil end
+  self.nextFarmClaim=0
+  local index
+  for i,id in ipairs(self.visitIds or{})do if id==r.farm_id then index=i;break end end
+  if not index then
+   for i,f in ipairs(self.remoteConfig.farms or{})do if f.id==r.farm_id then index=i;break end end
+  end
+  if type(index)~='number'or type(r.token)~='string'then self.healthy=false;return nil end
+  self.farmClaim={farm_id=r.farm_id,world=r.world,item_id=r.item_id,door=r.door,index=index,token=r.token,deadline=self.elapsed+math.max(0,(r.remaining_ms or 0)-2000),renewAt=self.elapsed+(settings().renew_ms)}
+  return self.farmClaim
+ end
+ function self:renewFarm()
+  local c=self.farmClaim;if not c then return true end
+  if not self.healthy or self.elapsed<self.retryAt then return false end
+  local r=self:request('renew_farm',{token=c.token})
+  if not r or not r.granted then self.farmClaim=nil;return false end
+  c.deadline=self.elapsed+math.max(0,(r.remaining_ms or 0)-2000);c.renewAt=self.elapsed+(settings().renew_ms)
+  return true
+ end
+ function self:releaseFarm()
+  local c=self.farmClaim;self.farmClaim=nil
+  if c and self.session then self:request('release_farm',{token=c.token})end
+ end
+ function self:error(message)
+  self:releaseFarm()
+  return baseError(self,message)
  end
  local function install(r,world,item)
   if type(r.tiles)~="table"or type(r.token)~="string"or type(r.resource)~="string"or type(r.remaining_ms)~="number"then self.healthy=false;return nil end
@@ -70,7 +110,14 @@ return function(self)
   self.activeRoot=nil;baseReleaseRoot(self);self:releaseWork()
  end
  function self:checkpoint()
+  if bot.status~=BotStatus.online or self.mode~='running'then self:releaseFarm()end
   baseCheckpoint(self)
+  local farm=self.farmClaim
+  if farm then
+   if bot.status~=BotStatus.online or self.mode~='running'then self:releaseFarm()
+   elseif self.elapsed>=farm.deadline then self.farmClaim=nil
+   elseif self.elapsed>=farm.renewAt then self:renewFarm()end
+  end
   local w=self.work;if not w then return end
   local world=bot:getWorld()
   if bot.status~=BotStatus.online or not world or tostring(world.name):upper()~=w.world then self:releaseWork();return end

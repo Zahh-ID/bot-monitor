@@ -22,12 +22,28 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
- self.version='2026-12-27.6'
+ self.version='2026-12-27.8'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-27.6; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
+ log('Runner 2026-12-27.8; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
  self.healthReports={};self.healthKnown={};self.transfers={};self.transferSequence=0;self.farmReports={};self.deferredScans={}
+ self.completedVisits={};self.visitSequence=0
  function self:serverNow()
   if self.lastServerTime then return math.floor(self.lastServerTime+math.max(0,self.elapsed-self.lastServerLocal))end
+ end
+ function self:beginFarmVisit(world,item)
+  if self.currentVisit then return end -- PNB/storage/cure returns retain the same visit.
+  local now=self:serverNow();if not now then return end
+  self.visitSequence=self.visitSequence+1
+  self.currentVisit={id=self.instance..':v:'..self.visitSequence,world=world:upper(),item_id=item,started_ms=now}
+ end
+ function self:finishFarmVisit(outcome)
+  local current=self.currentVisit;local now=self:serverNow()
+  if not current or not now then return end
+  local result={};for k,v in pairs(current)do result[k]=v end
+  result.ended_ms=math.max(current.started_ms,now);result.outcome=outcome or'completed'
+  self.completedVisits[#self.completedVisits+1]=result
+  while #self.completedVisits>20 do table.remove(self.completedVisits,1)end
+  self.currentVisit=nil
  end
  function self:healthState(world,code,detail,extra)
   world=world:upper();local entry={world=world,code=code,detail=detail,attempts=extra and extra.attempts or 0,kind=extra and extra.kind or'farm'}
@@ -98,6 +114,7 @@ return function(options)
  end
  function self:accept(r)
   self.mixedBatches=type(r.capabilities)=='table'and r.capabilities.mixed_work==true
+  self.farmClaimsSupported=type(r.capabilities)=='table'and r.capabilities.farm_claims==true
   self.generation=r.generation or self.generation;self.revision=r.revision or self.revision;self.mode=r.mode or self.mode;self.remoteConfig=r.config or self.remoteConfig
   for _,cmd in ipairs(r.commands or {})do
    if (cmd.seq or 0)>(self.lastCommandSeq or 0)then
@@ -113,6 +130,8 @@ return function(options)
   if self.healthReport then r.health=self.healthReport end
   if #self.transfers>0 then r.transfers={};for _,t in ipairs(self.transfers)do r.transfers[#r.transfers+1]=t end end
   if self.farmReport then r.farm_progress=self.farmReport end
+  r.farm_visit=self.currentVisit or false
+  if #self.completedVisits>0 then r.farm_visits={};for _,v in ipairs(self.completedVisits)do r.farm_visits[#r.farm_visits+1]=v end end
   local w=bot:getWorld();r.world=w and w.name or'EXIT';r.connection=bot.status;r.x=bot.x;r.y=bot.y;r.gems=bot.gem_count
   return r
  end
@@ -129,7 +148,7 @@ return function(options)
   if self.deferredScans[current]then self:captureStorage(current)end
   local polling=self.remoteConfig and self.remoteConfig.settings.polling
   local report
-  if force or self.storageReport or self.healthReport or self.farmReport or #self.transfers>0 or self.phase~=self.lastReportPhase or self.appliedRevision~=self.lastReportRevision
+  if force or self.storageReport or self.healthReport or self.farmReport or #self.transfers>0 or #self.completedVisits>0 or self.phase~=self.lastReportPhase or self.appliedRevision~=self.lastReportRevision
    or self.elapsed>=(self.nextHeartbeat or 0)then
    local ok,snapshot=pcall(self.snapshot,self)
    if not ok then self.healthy=false;self.worldPending=true;self.nextSyncAllowed=self.elapsed+1000;return false end
@@ -152,6 +171,10 @@ return function(options)
   end
   self.acks={};self.lastError=nil;self.worldPending=false
   if report then
+   if report.farm_visits then
+    local sent={};for _,v in ipairs(report.farm_visits)do sent[v.id]=true end
+    local pending={};for _,v in ipairs(self.completedVisits)do if not sent[v.id]then pending[#pending+1]=v end end;self.completedVisits=pending
+   end
    if report.health and self.healthReports[report.health.world]==report.health then self.healthReports[report.health.world]=nil end
    self.healthReport=nil;for _,pending in pairs(self.healthReports)do self.healthReport=pending;break end
    if report.transfers then

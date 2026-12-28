@@ -1200,6 +1200,40 @@ local function parseFarm(entry)
  return parts,selectedID,crop
 end
 
+local function farmClaimsOn()
+ return REMOTE and type(REMOTE.farmClaimsEnabled)=="function" and REMOTE:farmClaimsEnabled()
+end
+local function claimAssignedFarm(afterId,preferId)
+ if not farmClaimsOn()then return nil end
+ while true do
+  REMOTE:checkpoint();waitOnline()
+  if not farmClaimsOn()then return nil end
+  local claim=REMOTE:claimFarm(afterId,preferId)
+  if claim and claim.index then
+   log("Farm claim: "..tostring(claim.world).." ("..claim.index.."/"..#CONFIG.farms..")")
+   return claim.index
+  end
+  REMOTE:setPhase("waiting_farm")
+  note("Waiting for a farm slot")
+  local waitMs=math.max(500,(REMOTE.nextFarmClaim or 0)-(REMOTE.elapsed or 0))
+  pause(math.min(3000,waitMs))
+ end
+end
+local function ensureFarmClaim()
+ if not REMOTE then return true end
+ if not farmClaimsOn()then
+  if REMOTE.farmClaim and type(REMOTE.releaseFarm)=="function"then REMOTE:releaseFarm()end
+  return true
+ end
+ local prefer=REMOTE.visitIds and REMOTE.visitIds[currentFarmIndex]
+ if REMOTE.farmClaim and REMOTE.farmClaim.farm_id==prefer then return true end
+ REMOTE:checkpoint();waitOnline()
+ local claim=REMOTE:claimFarm(nil,prefer)
+ if claim and claim.farm_id==prefer then return true end
+ REMOTE:setPhase("waiting_farm")
+ note("Waiting for a farm slot")
+ return false
+end
 local function initialize(farmIndex)
  visitQueue=nil;visitFilling=nil;seedStockEmpty=false
  local index=bot.index
@@ -1233,6 +1267,7 @@ local function initialize(farmIndex)
  seedStorage.world=seedStorage.world:upper()
  treePairs={[SEED]=BLOCK}
  FARM=parts[1]:upper();FARM_DOOR=parts[2]and parts[2]~=""and parts[2]or CONFIG.farm_door
+ if REMOTE and type(REMOTE.beginFarmVisit)=="function"then REMOTE:beginFarmVisit(FARM,BLOCK)end
  stand=nil -- home PNB stand is selected from its loaded, reachable empty space
  log("Assigned "..FARM.." | "..crop.." | block="..BLOCK.." seed="..SEED.." roots="..ROOT.." mature="..MATURE.." cutting="..CUTTING)
  if REMOTE then REMOTE:applied()end
@@ -1280,15 +1315,22 @@ local function farmPass()
   if(count(BLOCK)>0 or pnbPending)and not pnb()then return false end
   return true
  end
+ if not ensureFarmClaim()then return false end
  if count(BLOCK)>=pnbLimit()then
   REMOTE:releaseWork();pnb();return false
  end
- if waitingForWorkRetry()then return false end
- if not REMOTE.work or not visitQueue then
-  local firstVisit=not visitQueue
-  visitQueue=scanPlots() -- fresh eligible work once per permitted request, never during backoff
+ -- Classify a newly entered farm once before applying reservation/API waits.
+ -- Growing-only farms need no claim, so a failed HTTP sync must not hold them.
+ local firstVisit=not visitQueue
+ if firstVisit then
+  visitQueue=scanPlots()
   if scanDenied then skipFarm("no accessible farm plots")end
-  if firstVisit then log("Farm visit: "..FARM.."; candidate plots="..#visitQueue)end
+  log("Farm visit: "..FARM.."; candidate plots="..#visitQueue)
+ end
+ if #visitQueue>0 and waitingForWorkRetry()then return false end
+ if not firstVisit and not REMOTE.work and #visitQueue>0 then
+  visitQueue=scanPlots() -- refresh work only when another reservation attempt is permitted
+  if scanDenied then skipFarm("no accessible farm plots")end
  end
  local function pendingLists()
   local planting,harvesting={},{}
@@ -1355,7 +1397,9 @@ local function farmPass()
  for _,o in pairs(bot:getWorld():getObjects())do if o.id==BLOCK then note("Farm outputs still pending collection");pause(500);return false end end
  if #planting>0 and not seedStockEmpty then return false end
  -- Only growing trees or unplantable empty positions remain for this visit.
- REMOTE:releaseWork();return true
+ REMOTE:releaseWork();REMOTE:setPhase("idle")
+ note("No ready harvest/plant work in "..FARM.."; next assigned farm")
+ return true
 end
 
 local function nextFarm(outcome,skipUnavailable)
@@ -1365,6 +1409,7 @@ local function nextFarm(outcome,skipUnavailable)
  if not skipUnavailable and present(FARM)then scanPlots("leaving")end
  visitQueue=nil;visitFilling=nil;seedStockEmpty=false
  local previous=FARM
+ local afterId=REMOTE and REMOTE.visitIds and REMOTE.visitIds[currentFarmIndex]
  local nextConfig,nextIndex=CONFIG,currentFarmIndex%#CONFIG.farms+1
  if REMOTE then
   nextConfig,nextIndex=REMOTE:nextVisit(CONFIG,currentFarmIndex)
@@ -1372,6 +1417,11 @@ local function nextFarm(outcome,skipUnavailable)
    if count(SEED)>0 then toStore(seedStorage,SEED,0)end
    if count(CUTTING)>0 then toStore(CONFIG.pack_storage,CUTTING,0)end
    nextConfig,nextIndex=REMOTE:waitForVisit()
+  end
+  if farmClaimsOn()then
+   if type(REMOTE.releaseFarm)=="function"then REMOTE:releaseFarm()end
+   local claimed=claimAssignedFarm(afterId)
+   if claimed then nextIndex=claimed end
   end
  end
  local _,_,nextCrop=parseFarm(assert(nextConfig.farms[nextIndex],"Next farm missing"))
@@ -1387,6 +1437,7 @@ local function nextFarm(outcome,skipUnavailable)
  local configChanged=nextConfig~=CONFIG
  CONFIG=nextConfig
  if nextIndex~=currentFarmIndex or configChanged then
+  if REMOTE and type(REMOTE.finishFarmVisit)=="function"then REMOTE:finishFarmVisit(outcome)end
   log("Farm pass finished: "..previous.."; next="..nextIndex.."/"..#CONFIG.farms)
   pendingFarmSkip=nil;farmEntryAttempt=nil;entryDenied=nil;expected=nil;synced=nil
   initialize(nextIndex)
@@ -1404,7 +1455,8 @@ local function run()
  CONFIG.seed_storage.world=CONFIG.seed_storage.world:upper()
  CONFIG.pack_storage.world=CONFIG.pack_storage.world:upper()
  assert(CONFIG.seed_store_at>=CONFIG.seed_reserve+CONFIG.seed_store_batch and CONFIG.seed_store_at<=200,"Invalid seed thresholds")
- initialize();bot.auto_reconnect=true
+ bot.auto_reconnect=true
+ local started=false
  assert(ROTATION_CURE_FACTORY,'Run the updated combined root-rotation runner (Auto Cure module missing)')
  cureMonitor=ROTATION_CURE_FACTORY({bot=bot,now=function()return elapsed end,
   arrival=function()local n=name();if online()and n~=""and n~="EXIT"and synced==n and tile(bot.x,bot.y)then return n end end,
@@ -1423,9 +1475,19 @@ local function run()
  for _,key in ipairs({"auto_farm","auto_plant","auto_harvest","auto_transfer","rotation"})do
   pcall(function()if bot[key]then bot[key].enabled=false end end)
  end
- log("Starting rotation at farm "..currentFarmIndex.."/"..#CONFIG.farms.."; shared plots; home PNB for every block and every bot; worker "..position)
  while true do
   local ok,err=xpcall(function()
+   if pendingVisit and not started then
+    REMOTE:releaseRoot()
+    local request=pendingVisit;pendingVisit=nil
+    REMOTE:finishVisitAction(request)
+    return
+   end
+   if not started then
+    if farmClaimsOn()then initialize(claimAssignedFarm())else initialize()end
+    started=true
+    log("Starting rotation at farm "..currentFarmIndex.."/"..#CONFIG.farms.."; shared plots; home PNB for every block and every bot; worker "..position)
+   end
    if scanRetryAt and elapsed<scanRetryAt then pause(math.min(500,scanRetryAt-elapsed));return end
    scanRetryAt=nil
    if pendingFarmSkip then

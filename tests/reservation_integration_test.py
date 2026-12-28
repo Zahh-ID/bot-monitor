@@ -162,6 +162,42 @@ class IntegrationTests(unittest.TestCase):
         assert(n==2,'lost reply did not retry the same request')
         """)
 
+    def test_growing_only_farm_advances_during_http_backoff_without_claims(self):
+        l=load();l.execute("""
+        for _,t in pairs(farm.tiles)do
+         if t.fg==8623 then t.ready=false end
+         if t.fg==8626 then
+          t.fg=8624;local above=farm:getTile(t.x,t.y-1);above.fg=8623;above.ready=false
+         end
+        end
+        inventory={};local controller=ROTATION_REMOTE
+        controller.healthy=false;controller.retryAt=controller.elapsed+60000
+        controller.nextSyncAllowed=controller.retryAt;controller.nextWorkRequest=controller.retryAt
+        local requests=#calls;local before=#order;local started=clock
+        assert(api.pass(),'growing-only farm waited for HTTP/claim retry')
+        assert(#calls==requests and #order==before and clock-started<1,'completion performed unnecessary HTTP, work or waiting')
+        makeWorld('NEXT')
+        controller.remoteConfig.farms={{id='farm',world='FARM',door='COKZAHH',item_id=8623},{id='next',world='NEXT',door='COKZAHH',item_id=8623}}
+        api.nextFarm()
+        assert(current.name=='NEXT'and api.getItems().farm=='NEXT','did not advance to cached next assignment')
+        assert(#calls==requests and #order==before,'farm advance bypassed HTTP backoff or touched trees')
+        """)
+
+    def test_ready_farm_classifies_once_then_waits_safely_during_http_backoff(self):
+        l=load();l.execute("""
+        local controller=ROTATION_REMOTE
+        controller.healthy=false;controller.retryAt=controller.elapsed+60000
+        controller.nextSyncAllowed=controller.retryAt;controller.nextWorkRequest=controller.retryAt
+        local all=farm.getTiles;local scans=0
+        function farm:getTiles()scans=scans+1;return all(self)end
+        local requests=#calls;local before=#order
+        assert(not api.pass());assert(scans==1,'first farm classification missing or duplicated')
+        for i=1,4 do assert(not api.pass())end
+        assert(scans==1 and #calls==requests and #order==before,'waiting ready farm rescanned, retried HTTP or acted without a claim')
+        controller:advance(controller:workRetryRemaining('FARM',8623))
+        api.pass();assert(#order>before,'ready work did not resume after recovery')
+        """)
+
     def test_assignment_removal_bypasses_wait_gate_without_tile_work(self):
         l=load();l.execute("""
         ROTATION_REMOTE.nextWorkRequest=ROTATION_REMOTE.elapsed+30000

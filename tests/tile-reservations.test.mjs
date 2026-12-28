@@ -7,7 +7,7 @@ import {TileReservationStore,positions,workCandidates,workSettings} from '../lib
 import {createWorkerHandler} from '../lib/worker-handler.mjs';
 
 test('reservation sizes, PNB threshold and leases are bounded',()=>{
-  assert.equal(workSettings({}).max_tiles,200);assert.equal(workSettings({}).pnb_blocks,180);
+  assert.equal(workSettings({}).max_tiles,200);assert.equal(workSettings({}).pnb_blocks,180);assert.equal(workSettings({}).max_bots_per_farm,0);
   assert.throws(()=>workSettings({work:{max_tiles:201}}));assert.throws(()=>workSettings({work:true}));
   assert.throws(()=>workSettings({work:{lease_ms:10000,renew_ms:8000}}));
   assert.deepEqual(positions([{x:1,y:2},{x:1,y:2}]),[{x:1,y:2,key:'1,2'}]);
