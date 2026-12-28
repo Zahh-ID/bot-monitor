@@ -199,3 +199,12 @@ Storage → Custom pack-storage drops provides a searchable item catalogue, an o
 Updated Lua handles the enabled list only during an already-triggered pack-storage visit, before Grow Spray purchases. It uses the same synchronized world, exact standing position, empty destination, 20-stack/4000-item capacity and inventory-receipt guards as normal drops. Disabled items and inventory at/below the keep amount are untouched. Current crop seeds/blocks, current root cuttings, Grow Spray, Fist, Wrench and Gems retain their established handling. A list by itself never triggers a trip or changes harvest/PNB delays.
 
 Existing .5 sessions remain supported and are not stopped/restarted by this deployment. They ignore the new optional setting until the updated Lua is loaded. The item-name catalogue is loaded by the web UI, not fetched by workers; no new worker HTTP requests were added.
+
+
+### Storage destination list
+
+Storage shows configured destinations as ordered rows with Add storage, Edit, Delete, enable switches and priority controls. Several worlds may share a crop or pack purpose. The first enabled entry for each purpose is active; later entries are backups. Move a backup first (or use “Use first”) to switch. Stock/capacity do not automatically trigger failover.
+
+The optional `settings.storage_destinations` list stores these rows. Saving validates every row and projects the active entries into the established `seed_storages` and `pack_storage` fields, preserving .5/.6 worker compatibility and per-bot destination overrides. Existing configurations are displayed as equivalent rows without an automatic database migration.
+
+Deletion changes the draft only and requires confirmation. Deleting the active entry selects its next enabled backup; a required purpose without a replacement blocks publishing. Live state updates preserve unsaved edits. This editor update does not restart bots, replace Lua or add worker HTTP calls; runner .6 remains current.
