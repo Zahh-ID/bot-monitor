@@ -190,3 +190,12 @@ The server advertises `capabilities.mixed_work`; the runner uses legacy requests
 ### Native scan recovery (runner 2026-12-27.5)
 
 `scanPlots` protects the whole native collection traversal, including iterator advancement, tile fields, access queries and readiness/extra reads. Only complete scans publish progress or access health. Missing cells are checked by coordinate for native sparse collections; map/connection changes or Access Violation exceptions discard the scan. The runner revokes/releases old work, clears cached scan/sync state and retries after a 500 ms failure-only yield using the existing world-loading guards. No delay was added between healthy tile actions, no partial scan is treated as an empty/inaccessible farm, and unrelated programming errors remain visible.
+
+
+### Custom pack-storage drops (runner 2026-12-27.6)
+
+Storage → Custom pack-storage drops provides a searchable item catalogue, an overall enable switch and up to 100 per-item rules. Each rule has `item_id`, `keep` (0–200) and `enabled`; the configuration key is `settings.pack_drops`. The list uses the existing safe edit/review/publish workflow and can be overridden per worker. Existing configurations default to an empty list.
+
+Updated Lua handles the enabled list only during an already-triggered pack-storage visit, before Grow Spray purchases. It uses the same synchronized world, exact standing position, empty destination, 20-stack/4000-item capacity and inventory-receipt guards as normal drops. Disabled items and inventory at/below the keep amount are untouched. Current crop seeds/blocks, current root cuttings, Grow Spray, Fist, Wrench and Gems retain their established handling. A list by itself never triggers a trip or changes harvest/PNB delays.
+
+Existing .5 sessions remain supported and are not stopped/restarted by this deployment. They ignore the new optional setting until the updated Lua is loaded. The item-name catalogue is loaded by the web UI, not fetched by workers; no new worker HTTP requests were added.

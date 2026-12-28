@@ -368,10 +368,19 @@ local function sendDrop(id,x,y,keep)
  bot:drop(id,amount)
  return true
 end
-local function dropItem(id,keep)
+local function customPackKeep(id)
+ local list=CONFIG.pack_drops
+ if not list or list.enabled~=true or id==SEED or id==BLOCK or id==CUTTING or id==GROW_SPRAY or id==18 or id==32 or id==112 then return end
+ for _,row in ipairs(list.items or{})do
+  if row.item_id==id and row.enabled==true and type(row.keep)=="number"and row.keep%1==0 and row.keep>=0 and row.keep<=200 then return row.keep end
+ end
+end
+local function dropItem(id,keep,custom)
+ local customKeep;if custom==true then customKeep=customPackKeep(id)end
  assert((id==SEED and activeStorage==seedStorage)
-  or((id==CUTTING or id==GROW_SPRAY)and activeStorage==CONFIG.pack_storage),"Unauthorized stored item")
- keep=keep or 0
+  or((id==CUTTING or id==GROW_SPRAY)and activeStorage==CONFIG.pack_storage)
+  or(customKeep~=nil and activeStorage==CONFIG.pack_storage),"Unauthorized stored item")
+ keep=math.max(keep or 0,customKeep or 0)
  while count(id)>keep or pendingDrop do
   enter(activeStorage.world,activeStorage.door);bot.auto_collect=false
   if pendingDrop then
@@ -418,6 +427,23 @@ local function dropItem(id,keep)
     health(name(),"storage_blocked","Drop grid full or unreachable: "..table.concat(reasons,", "),{kind="storage"})
     resetCursor();pause(1000)
    end
+  end
+ end
+end
+local function dropCustomPackItems()
+ -- Never travel here independently. The normal pack visit already validated
+ -- its world, door, live position, tile capacity and native drop receipts.
+ if activeStorage~=CONFIG.pack_storage or not present(CONFIG.pack_storage.world:upper())then return end
+ local list=CONFIG.pack_drops;if not list or list.enabled~=true then return end
+ for _,row in ipairs(list.items or{})do
+  local keep=customPackKeep(row.item_id)
+  if keep~=nil then
+   if info(row.item_id)then
+    if count(row.item_id)>keep then
+     log("Custom pack drop: item="..row.item_id.." keep="..keep)
+     dropItem(row.item_id,keep,true)
+    end
+   else note("Custom pack item unavailable in this client: "..tostring(row.item_id))end
   end
  end
 end
@@ -521,6 +547,7 @@ local function toStore(destination,id,keep)
  log("Store item="..id.." carried="..count(id).." keep="..keep.." destination="..destination.world)
  dropItem(id,keep)
  if destination==CONFIG.pack_storage then
+  dropCustomPackItems()
   -- Free the existing stack/backpack slot before buying on this normal visit.
   if count(GROW_SPRAY)>0 then
    updateSprayPurchase()
