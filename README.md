@@ -185,3 +185,8 @@ Workers submit every currently eligible plot in one typed `mixed` request. The s
 Candidate scans refresh when a reservation attempt is due. Retry/backoff checks still run before scanning, and active work retains its existing native action timing. No movement, planting, harvesting or PNB delay was added. Ownership tokens, lease expiry, renewal, settling and per-action live checks remain enforced. Synchronous native HTTP can still block while its request is in flight.
 
 The server advertises `capabilities.mixed_work`; the runner uses legacy requests against older servers without that capability. Existing running workers remain supported and are not stopped or restarted by deployment. Reload the ready Lua to adopt mixed batches.
+
+
+### Native scan recovery (runner 2026-12-27.5)
+
+`scanPlots` protects the whole native collection traversal, including iterator advancement, tile fields, access queries and readiness/extra reads. Only complete scans publish progress or access health. Missing cells are checked by coordinate for native sparse collections; map/connection changes or Access Violation exceptions discard the scan. The runner revokes/releases old work, clears cached scan/sync state and retries after a 500 ms failure-only yield using the existing world-loading guards. No delay was added between healthy tile actions, no partial scan is treated as an empty/inaccessible farm, and unrelated programming errors remain visible.

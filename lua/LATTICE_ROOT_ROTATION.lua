@@ -31,6 +31,8 @@ local cureMonitor,curing
 local cureInterrupt={}
 local visitInterrupt={}
 local farmSkipInterrupt={}
+local scanInterrupt={}
+local scanRetryAt
 local pendingFarmSkip,farmEntryAttempt,entryDenied,scanDenied
 local function skipFarm(reason)
  farmSkipInterrupt.world=FARM;farmSkipInterrupt.index=currentFarmIndex;farmSkipInterrupt.reason=reason
@@ -750,41 +752,83 @@ local function scanPlots(stage)
  if not cropLevelAllowed()then return{},0 end
  farm();local result,empty={},0
  local checked,allowed=0,0;scanDenied=false
+ local scanWorld,scanEpoch,offlineEpoch=FARM,arrivalEpoch,REMOTE.offlineEpoch or 0
  local summary={world=FARM,item_id=BLOCK,trees=0,ready=0,growing=0,empty=0,mature_roots=0,timing_samples=0,stage=stage or"scan"}
  local duration=GROW_TIMES[BLOCK]
  local remainingTotal,firstReady,lastReady=0,nil,nil
- for _,s in pairs(bot:getWorld():getTiles())do
-  if s.fg==SEED then
-   summary.trees=summary.trees+1
-   if ready(s)then summary.ready=summary.ready+1
-   else
-    summary.growing=summary.growing+1
-    -- Live probe: extra.growth rose by exactly 10 during a 10-second sample.
-    -- Use its elapsed seconds and the verified per-crop full duration.
-    local ok,age=pcall(function()local e=s:getExtra();return e and e.growth end)
-    if duration and ok and type(age)=="number"and age>=0 and age<duration then
-     local left=math.ceil(duration-age)
-     summary.timing_samples=summary.timing_samples+1;remainingTotal=remainingTotal+left
-     firstReady=firstReady and math.min(firstReady,left)or left
-     lastReady=lastReady and math.max(lastReady,left)or left
+ -- getTiles() owns native userdata, not durable Lua records. Protect iterator
+ -- advancement AND every field/method lookup; publish only a complete scan.
+ -- There are no sleeps, checkpoints or HTTP calls inside this native-read section.
+ local ok,err=pcall(function()
+  if not present(scanWorld)then error(scanInterrupt,0)end
+  local w=bot:getWorld();local width,height=w.x,w.y
+  if type(width)~="number"or type(height)~="number"or width<=0 or height<=0 then error(scanInterrupt,0)end
+  local collection=w:getTiles();if collection==nil then error(scanInterrupt,0)end
+  local seen,total={},0
+  local function inspect(raw)
+   local kind=type(raw);if kind~="table"and kind~="userdata"then return end
+   local x,sy=raw.x,raw.y
+   if type(x)~="number"or type(sy)~="number"then return end -- collection metadata
+   if x%1~=0 or sy%1~=0 or x<0 or sy<0 or x>=width or sy>=height then error(scanInterrupt,0)end
+   local key=sy*width+x;if seen[key]then return end
+   local fg=raw.fg;if type(fg)~="number"then error(scanInterrupt,0)end
+   seen[key]=true;total=total+1
+   if total%128==0 and not present(scanWorld)then error(scanInterrupt,0)end
+   -- Copy primitive values immediately; no native tile/extra escapes this scan.
+   local s={x=x,y=sy,fg=fg}
+   if fg==SEED then
+    summary.trees=summary.trees+1
+    if ready(raw)then summary.ready=summary.ready+1
+    else
+     summary.growing=summary.growing+1
+     local readable,age=pcall(function()local extra=raw:getExtra();return extra and extra.growth end)
+     if not readable and tostring(age):find("Access Violation",1,true)then error(scanInterrupt,0)end
+     if duration and readable and type(age)=="number"and age>=0 and age<duration then
+      local left=math.ceil(duration-age)
+      summary.timing_samples=summary.timing_samples+1;remainingTotal=remainingTotal+left
+      firstReady=firstReady and math.min(firstReady,left)or left
+      lastReady=lastReady and math.max(lastReady,left)or left
+     end
+    end
+   elseif fg==MATURE then summary.mature_roots=summary.mature_roots+1 end
+   local y=sy-1
+   if y>=0 and support(s)then
+    local rawAbove=w:getTile(x,y);if not rawAbove then error(scanInterrupt,0)end
+    local t={fg=rawAbove.fg};if type(t.fg)~="number"then error(scanInterrupt,0)end
+    if t.fg==0 then summary.empty=summary.empty+1 end
+    if t.fg==0 or t.fg==SEED then
+     checked=checked+1
+     local value=w:hasAccess(x,y)
+     local accessible=value==true or value==1 or value==2
+     if accessible and fg==MATURE then
+      value=w:hasAccess(x,sy);accessible=value==true or value==1 or value==2
+     end
+     if accessible then allowed=allowed+1 end
+     if accessible and plotLevelAllowed(t,s)and not(REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and fg==MATURE)then
+      if t.fg==0 then empty=empty+1 end
+      if t.fg==0 or ready(rawAbove)then result[#result+1]={x=x,y=y}end
+     end
     end
    end
-  elseif s.fg==MATURE then summary.mature_roots=summary.mature_roots+1 end
-  local x,y=s.x,s.y-1
-  if y>=0 and support(s)then
-   -- Every valid support is considered, including Y1 soil -> Y0 trees.
-   -- No row, edge-column or PNB-stand planting exclusions.
-   local t=tile(x,y)
-   if t and t.fg==0 then summary.empty=summary.empty+1 end
-   if t and(t.fg==0 or t.fg==SEED)then
-    checked=checked+1
-    if access(x,y)and(s.fg~=MATURE or access(x,y+1))then allowed=allowed+1 end
-   end
-   if t and access(x,y)and(s.fg~=MATURE or access(x,y+1))and(t.fg==0 or t.fg==SEED)and plotLevelAllowed(t,s)and not(REMOTE and REMOTE.remoteConfig.settings.roots.enabled==false and t.fg==0 and s.fg==MATURE)then
-    if t.fg==0 then empty=empty+1 end
-    if t.fg==0 or ready(t)then result[#result+1]={x=x,y=y}end
-   end
   end
+  for _,raw in pairs(collection)do inspect(raw)end
+  -- Native sparse collections may omit empty tiles. Verify missing coordinates
+  -- instead of publishing incomplete counts or mistaking unloaded data for no work.
+  if total<width*height then
+   for y=0,height-1 do for x=0,width-1 do
+    if not seen[y*width+x]then
+     local raw=w:getTile(x,y);if not raw or raw.x~=x or raw.y~=y then error(scanInterrupt,0)end
+     inspect(raw)
+    end
+   end end
+  end
+  if total~=width*height or not present(scanWorld)or arrivalEpoch~=scanEpoch or(REMOTE.offlineEpoch or 0)~=offlineEpoch then error(scanInterrupt,0)end
+ end)
+ if not ok then
+  if err==scanInterrupt or tostring(err):find("Access Violation",1,true)then
+   scanDenied=false;visitQueue=nil;error(scanInterrupt,0)
+  end
+  error(err,0) -- unrelated programming errors remain visible
  end
  scanDenied=checked>0 and allowed==0
  if checked>0 then
@@ -1355,6 +1399,8 @@ local function run()
  log("Starting rotation at farm "..currentFarmIndex.."/"..#CONFIG.farms.."; shared plots; home PNB for every block and every bot; worker "..position)
  while true do
   local ok,err=xpcall(function()
+   if scanRetryAt and elapsed<scanRetryAt then pause(math.min(500,scanRetryAt-elapsed));return end
+   scanRetryAt=nil
    if pendingFarmSkip then
     REMOTE:releaseRoot()
     if(count(BLOCK)>0 or pnbPending)and not pnb()then pause(500);return end
@@ -1368,9 +1414,14 @@ local function run()
     REMOTE:finishVisitAction(request)
    elseif farmPass()then nextFarm()end
    pause(100)
-  end,function(e)if e==cureInterrupt or e==visitInterrupt or e==farmSkipInterrupt then return e end;return debug.traceback(e,2)end)
+  end,function(e)if e==cureInterrupt or e==visitInterrupt or e==farmSkipInterrupt or e==scanInterrupt then return e end;return debug.traceback(e,2)end)
   if not ok then
-   if err==farmSkipInterrupt then
+   if err==scanInterrupt then
+    REMOTE:releaseWork() -- local permissions revoked even if transport is unavailable
+    synced=nil;visitQueue=nil;visitFilling=nil;scanDenied=false;bot.auto_collect=false
+    scanRetryAt=elapsed+500
+    note("Native map changed during farm scan; discarding partial scan and waiting for fresh map")
+   elseif err==farmSkipInterrupt then
     pendingFarmSkip={world=err.world,index=err.index,reason=err.reason}
     farmEntryAttempt=nil;entryDenied=nil;expected=nil;synced=nil;visitQueue=nil
     log("Skipping farm "..err.world..": "..err.reason.."; next assigned farm")

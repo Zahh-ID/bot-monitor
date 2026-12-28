@@ -62,6 +62,86 @@ def load():
     return l
 
 class DraftRotationTests(unittest.TestCase):
+    def test_scan_native_faults_discard_partial_work_and_reports(self):
+        for fault in ('field','iterator','collection','above','access','growth','exit'):
+            with self.subTest(fault=fault):
+                l=load();l.execute(r"""
+                local collection,lookup,permission=farm.getTiles,farm.getTile,farm.hasAccess
+                local reports,health=0,0
+                function remote:farmProgress()reports=reports+1 end
+                function remote:healthState()health=health+1 end
+                local function fail()error('Exception: Access Violation.')end
+                local original=collection(farm)
+                if 'FAULT'=='growth'then
+                 local t=lookup(farm,2,2);t.ready=false;function t:getExtra()fail()end
+                end
+                function farm:getTiles()
+                 if 'FAULT'=='collection'then fail()end
+                 if 'FAULT'=='iterator'then
+                  local n=0;return setmetatable({},{__pairs=function()return function()
+                   n=n+1;if n==1 then return n,original[1]end;fail()
+                  end end})
+                 end
+                 if 'FAULT'=='field'then
+                  return{original[1],setmetatable({x=2,y=2},{__index=function(_,k)if k=='fg'then fail()end end})}
+                 end
+                 if 'FAULT'=='exit'then current={name='EXIT'};bot.status=26 end
+                 return collection(self)
+                end
+                function farm:getTile(x,y)
+                 if 'FAULT'=='above'and x==2 and y==2 then fail()end
+                 return lookup(self,x,y)
+                end
+                function farm:hasAccess(x,y)if 'FAULT'=='access'then fail()end;return permission(self,x,y)end
+                local hits=#order;local leases=#remote.leases
+                local ok,err=pcall(api.scan)
+                assert(not ok and type(err)=='table','native failure escaped as fatal error or partial success')
+                assert(reports==0 and health==0 and #order==hits and #remote.leases==leases,'partial scan was published or acted upon')
+                farm.getTiles=collection;farm.getTile=lookup;farm.hasAccess=permission
+                local t=lookup(farm,2,2);t.ready=true;t.getExtra=nil
+                current=farm;bot.status=1
+                api.scan();assert(reports==1,'fresh scan did not recover')
+                """.replace('FAULT',fault))
+
+    def test_run_releases_reservations_and_continues_after_invalid_native_tile(self):
+        l=load();l.execute(r"""
+        local collection=farm.getTiles;local failures=0;local reached=false
+        remote.work={tiles={{x=2,y=2}}};remote.owned={['2,2']=true}
+        function farm:getTiles()
+         if failures==0 then
+          failures=failures+1
+          return{setmetatable({x=2,y=2},{__index=function(_,k)
+           if k=='fg'then error('Exception: Access Violation.')end
+          end})}
+         end
+         return collection(self)
+        end
+        function remote:reserveWork()
+         assert(failures==1 and not self.work and not next(self.owned),'stale reservations survived scan failure')
+         reached=true;error('TEST_SCAN_RECOVERED')
+        end
+        ROTATION_CURE_FACTORY=function()return{check=function()return false end,close=function()end}end
+        local started=clock;local originalSleep=sleep
+        function sleep(ms)assert(clock-started<15,'scan retry became a busy or endless loop');originalSleep(ms)end
+        local ok,err=pcall(api.run)
+        assert(not ok and tostring(err):find('TEST_SCAN_RECOVERED',1,true),tostring(err))
+        assert(reached and remote.releases>=1 and bot.auto_reconnect)
+        """)
+
+    def test_sparse_and_metadata_scans_still_find_all_eligible_plots(self):
+        for shape in ('sparse','metadata'):
+            with self.subTest(shape=shape):
+                l=load();l.execute("""
+                local before,n=api.scan();local collection=farm.getTiles
+                function farm:getTiles()
+                 local t={};for k,v in pairs(collection(self))do
+                  if 'SHAPE'~='sparse'or v.fg~=0 then t[k]=v end
+                 end
+                 t.metadata={loaded=true};return t
+                end
+                local after,m=api.scan();assert(#after==#before and n==m)
+                """.replace('SHAPE',shape))
+
     def test_final_farm_snapshot_is_taken_before_leaving(self):
         l=load();l.execute("""
         function remote:farmProgress(p)
