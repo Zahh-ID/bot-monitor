@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {FarmClaimStore,farmClaimSnapshot,farmReadyEstimate} from '../lib/farm-claims.mjs';
+import {FarmClaimStore,farmClaimSnapshot,farmReadyEstimate,recordFarmScan} from '../lib/farm-claims.mjs';
 import {farmOccupancy,phaseLabel} from '../lib/dashboard-model.mjs';
 import {workSettings} from '../lib/work-settings.mjs';
 import {defaults,validateConfig} from '../lib/config.mjs';
@@ -129,6 +129,36 @@ test('server waits when every scanned farm is under 10 percent ready',async()=>{
   const denied=await store.claim_farm(raw(1));
   assert.equal(denied.granted,false);
   assert.equal(denied.reason,'farms_not_ready');
+});
+
+test('farm claims read compact scan docs instead of every bot observation',async()=>{
+  let botReads=0;
+  const scans=[
+    {_id:'FARM1:8622',world:'FARM1',item_id:8622,trees:100,ready:4,growing:96,observed_at:new Date(1000)},
+    {_id:'FARM2:8622',world:'FARM2',item_id:8622,trees:100,ready:20,growing:80,observed_at:new Date(1000)}
+  ];
+  const {store,raw}=simulated(1);
+  store.scans={find:()=>({toArray:async()=>scans})};
+  store.control.bots={find:()=>{botReads++;return{toArray:async()=>[]}}};
+  const granted=await store.claim_farm(raw(1));
+  assert.equal(granted.granted,true);
+  assert.equal(granted.world,'FARM2');
+  assert.equal(botReads,0);
+});
+
+test('newer farm scans replace older compact scan docs',async()=>{
+  const docs=new Map();
+  const db={collection:()=>({
+    async updateOne(q,u){
+      const prev=docs.get(q._id);
+      if(prev&&+new Date(prev.observed_at)>+new Date(u.$set.observed_at)){const err=new Error('dup');err.code=11000;throw err;}
+      docs.set(q._id,u.$set);
+    }
+  })};
+  await recordFarmScan(db,'test_',{world:'FARM1',item_id:8622,trees:10,ready:1,growing:9,observed_at:new Date(1000)});
+  await recordFarmScan(db,'test_',{world:'FARM1',item_id:8622,trees:10,ready:4,growing:6,observed_at:new Date(2000)});
+  await recordFarmScan(db,'test_',{world:'FARM1',item_id:8622,trees:10,ready:0,growing:10,observed_at:new Date(1500)});
+  assert.equal(docs.get('FARM1:8622').ready,4);
 });
 
 test('dashboard occupancy omits tokens and labels a waiting farm slot',()=>{

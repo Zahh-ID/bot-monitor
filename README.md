@@ -224,4 +224,4 @@ Register and farming HTTP calls both wait up to 30 seconds. This covers slow Ren
 
 ### Server farm assignment uses a 10% ready list
 
-When a per-farm bot limit is on, new farm claims first visit enabled farms that still have no full scan. After that, they prefer farms whose latest scan, aged by stored remaining grow time, is at least 10% ready. A bot already holding or preferring its current farm keeps that visit. If no farm is ready, workers wait.
+When a per-farm bot limit is on, new farm claims first visit enabled farms that still have no full scan. After that, they prefer farms whose latest scan, aged by stored remaining grow time, is at least 10% ready. A bot already holding or preferring its current farm keeps that visit. If no farm is ready, workers wait. Claim assignment reads a compact latest-scan collection so retries do not reload every bot observation document.
