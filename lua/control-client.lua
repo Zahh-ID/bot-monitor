@@ -22,9 +22,9 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
- self.version='2026-12-27.8'
+ self.version='2026-12-29.1'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-27.8; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
+ log('Runner 2026-12-29.1; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
  self.healthReports={};self.healthKnown={};self.transfers={};self.transferSequence=0;self.farmReports={};self.deferredScans={}
  self.completedVisits={};self.visitSequence=0
  function self:serverNow()
@@ -79,7 +79,7 @@ return function(options)
   for k,v in pairs(extra or {})do payload[k]=v end
   self.inFlight=true
   local requestWorld=loadedWorld()
-  local timeout=action=='register'and 30 or 10
+  local timeout=30
   local ok,r=pcall(function()
    local http=HttpClient.new()
    http.url=options.url:gsub('/$','')..'/api/worker'

@@ -217,3 +217,11 @@ A newly entered farm is classified once before applying the coordinator retry ga
 ### Farm bot limit from Settings (runner 2026-12-27.8)
 
 **Max bots per farm** is a global Settings value. `0` keeps farms unlimited. A published limit makes the server assign a farm with a free slot, so extra bots wait or move to the next assigned farm. Change the number on the Settings page and save; workers apply it at a safe transition. Runner `.8` is required for the limit. Older runners ignore farm claims.
+
+### Dashboard HTTP timeout 30s (runner 2026-12-29.1)
+
+Register and farming HTTP calls both wait up to 30 seconds. This covers slow Render/Mongo replies that previously failed farming syncs at 10 seconds with `error=28`.
+
+### Server farm assignment uses a 10% ready list
+
+When a per-farm bot limit is on, new farm claims first visit enabled farms that still have no full scan. After that, they prefer farms whose latest scan, aged by stored remaining grow time, is at least 10% ready. A bot already holding or preferring its current farm keeps that visit. If no farm is ready, workers wait.

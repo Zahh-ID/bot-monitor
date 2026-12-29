@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {FarmClaimStore,farmClaimSnapshot} from '../lib/farm-claims.mjs';
+import {FarmClaimStore,farmClaimSnapshot,farmReadyEstimate} from '../lib/farm-claims.mjs';
 import {farmOccupancy,phaseLabel} from '../lib/dashboard-model.mjs';
 import {workSettings} from '../lib/work-settings.mjs';
 import {defaults,validateConfig} from '../lib/config.mjs';
@@ -90,6 +90,45 @@ test('five bots can share a farm until the published settings limit is full',asy
   const next=await store.claim_farm(raw(6));
   assert.equal(next.granted,true);
   assert.equal(next.world,'FARM2');
+});
+
+test('ready estimate uses the latest scan and ages remaining grow time',()=>{
+  assert.equal(farmReadyEstimate(null,1000).eligible,true);
+  assert.equal(farmReadyEstimate({trees:100,ready:9,growing:91,observed_at:new Date(0),remaining_min_s:10,remaining_max_s:20},1000).eligible,false);
+  assert.equal(farmReadyEstimate({trees:100,ready:10,growing:90,observed_at:new Date(0)},1000).eligible,true);
+  const aged=farmReadyEstimate({trees:100,ready:0,growing:100,observed_at:new Date(0),remaining_min_s:10,remaining_max_s:20},15000);
+  assert.equal(aged.eligible,true);
+  assert.equal(aged.pct,0.5);
+});
+
+test('server prioritizes farms still waiting for a full scan',async()=>{
+  const {store,raw}=simulated(1);
+  store.reports=new Map([
+    ['FARM2:8622',{trees:100,ready:40,growing:60,observed_at:new Date(1000)}]
+  ]);
+  const a=await store.claim_farm(raw(1));
+  assert.equal(a.world,'FARM1');
+});
+
+test('server assigns a farm that is at least 10 percent ready',async()=>{
+  const {store,raw}=simulated(1);
+  store.reports=new Map([
+    ['FARM1:8622',{trees:100,ready:4,growing:96,observed_at:new Date(1000)}],
+    ['FARM2:8622',{trees:100,ready:12,growing:88,observed_at:new Date(1000)}]
+  ]);
+  const a=await store.claim_farm(raw(1));
+  assert.equal(a.world,'FARM2');
+});
+
+test('server waits when every scanned farm is under 10 percent ready',async()=>{
+  const {store,raw}=simulated(1);
+  store.reports=new Map([
+    ['FARM1:8622',{trees:100,ready:2,growing:98,observed_at:new Date(1000),remaining_min_s:30,remaining_max_s:60}],
+    ['FARM2:8622',{trees:100,ready:0,growing:100,observed_at:new Date(1000),remaining_min_s:40,remaining_max_s:80}]
+  ]);
+  const denied=await store.claim_farm(raw(1));
+  assert.equal(denied.granted,false);
+  assert.equal(denied.reason,'farms_not_ready');
 });
 
 test('dashboard occupancy omits tokens and labels a waiting farm slot',()=>{
