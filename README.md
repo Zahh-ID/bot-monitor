@@ -250,3 +250,7 @@ A warp or login does not finish on the first online tick. Lucifer reports `chang
 ### Cure route waits for level 16 (runner 2026-12-29.6)
 
 A bot below level 16 never starts the BPJS cure route, even with Gem Cuts or Torn Punching Muscle. The route starts only when `bot.level` is 16 or higher.
+
+### Bot-level crop routing (runner 2026-12-30.1)
+
+Workers report `bot.level`. Flowering Lattice unlocks at bot level 4, White Doll's Eyes at 6, Monkshood at 8, Flowering Garland at 9, and Corpse Flower at 11. Above bot level 6, Lattice is skipped unless every White Doll farm is not ready. At bot level 6, ready or unscanned White Doll farms are preferred, then Lattice. The switch happens at the next farm claim or visit transition after the bot reports the new level.

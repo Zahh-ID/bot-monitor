@@ -264,10 +264,22 @@ local function info(id)
  if ok then return value end
 end
 local levelSkipNotes={}
+local CROP_MIN_LEVEL={[8622]=4,[8623]=4,[8694]=6,[8695]=6,[8700]=8,[8701]=8,[8634]=9,[8635]=9,[8706]=11,[8707]=11}
 local function itemLevelAllowed(id)
+ local level=bot.level
+ local min=CROP_MIN_LEVEL[id]
+ if min then
+  if type(level)=="number"and level>=min then return true end
+  local key="crop:"..tostring(id)..":"..tostring(min)..":"..tostring(level)
+  if not levelSkipNotes[key]then
+   levelSkipNotes[key]=true
+   health(FARM,"level_restricted","Crop item "..tostring(id).." requires bot level "..tostring(min).."; bot level "..tostring(level))
+   log("Level skip: item="..tostring(id).." requires bot level "..tostring(min).." bot="..tostring(level))
+  end
+  return false
+ end
  local item=info(id)
  local ok,required=pcall(function()return item and item.level end)
- local level=bot.level
  if ok and type(required)=="number"and type(level)=="number"and(required==0 or required<=level)then return true end
  local key=tostring(id)..":"..tostring(required)..":"..tostring(level)
  if not levelSkipNotes[key]then

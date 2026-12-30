@@ -23,9 +23,9 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
- self.version='2026-12-29.6'
+ self.version='2026-12-30.1'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-29.6; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
+ log('Runner 2026-12-30.1; bot-level crop routing; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
  self.healthReports={};self.healthKnown={};self.transfers={};self.transferSequence=0;self.farmReports={};self.deferredScans={}
  self.completedVisits={};self.visitSequence=0
  function self:serverNow()
@@ -140,6 +140,7 @@ return function(options)
   r.farm_visit=self.currentVisit or false
   if #self.completedVisits>0 then r.farm_visits={};for _,v in ipairs(self.completedVisits)do r.farm_visits[#r.farm_visits+1]=v end end
   local w=bot:getWorld();r.world=w and w.name or'EXIT';r.connection=bot.status;r.x=bot.x;r.y=bot.y;r.gems=bot.gem_count
+  local ok,level=pcall(function()return bot.level end);if ok and type(level)=='number'then r.level=level end
   return r
  end
  function self:sync(force)
@@ -224,7 +225,8 @@ return function(options)
    self:releaseRoot()
    while not self.session do
     self:waitOnline()
-    local r,err=self:request('register',{name=bot.name,runner_version=self.version})
+    local level=nil;pcall(function()level=bot.level end)
+    local r,err=self:request('register',{name=bot.name,runner_version=self.version,level=type(level)=='number'and level or nil})
     if r then self.session=r.session;self:accept(r);self.nextPoll=0;self.nextSyncAllowed=0;log('Registered bot '..self.index..'; dashboard mode='..self.mode)
     else if err~=self.lastError then log('Bot '..self.index..' ('..tostring(bot.name)..'): '..tostring(err)..'; retry in '..math.ceil(math.max(1000,self.retryAt-self.elapsed)/1000)..'s');self.lastError=err end;self:wait(math.max(1000,self.retryAt-self.elapsed))end
    end

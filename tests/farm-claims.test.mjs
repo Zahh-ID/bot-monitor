@@ -110,6 +110,34 @@ test('server prioritizes farms still waiting for a full scan',async()=>{
   assert.equal(a.world,'FARM1');
 });
 
+test('level routing prefers the first farm group before lattice fallback',async()=>{
+  const {store,raw}=simulated(1);
+  store.context=async req=>({
+    bot:{_id:req.bot_index,session:'S'+req.bot_index,level:6},
+    cfg:{generation:'G',value:{settings:{work:{max_bots_per_farm:1,lease_ms:120000}}}},
+    assigned:{
+      farms:[
+        {id:'doll',world:'DOLL1',door:'ID',item_id:8694,enabled:true},
+        {id:'lattice',world:'LAT1',door:'ID',item_id:8622,enabled:true}
+      ],
+      farmGroups:[
+        [{id:'doll',world:'DOLL1',door:'ID',item_id:8694,enabled:true}],
+        [{id:'lattice',world:'LAT1',door:'ID',item_id:8622,enabled:true}]
+      ],
+      enabled:true,
+      settings:{work:{max_bots_per_farm:1,lease_ms:120000}}
+    },
+    settings:workSettings({work:{max_bots_per_farm:1}}),
+    id:'G'
+  });
+  store.reports=new Map([
+    ['DOLL1:8694',{trees:100,ready:20,growing:80,observed_at:new Date(1000)}],
+    ['LAT1:8622',{trees:100,ready:40,growing:60,observed_at:new Date(1000)}]
+  ]);
+  const granted=await store.claim_farm(raw(1));
+  assert.equal(granted.world,'DOLL1');
+});
+
 test('server assigns a farm that is at least 10 percent ready',async()=>{
   const {store,raw}=simulated(1);
   store.reports=new Map([

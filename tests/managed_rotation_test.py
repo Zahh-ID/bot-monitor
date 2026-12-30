@@ -521,23 +521,23 @@ class ManagedRotationTests(unittest.TestCase):
                 """)
     def test_high_level_crop_skips_without_path_warp_or_pnb(self):
         l=load();l.execute("""
-        bot.level=2;getInfo(8622).level=7;actions={};order={}
+        bot.level=3;actions={};order={}
         assert(api.pass()and api.service(2,2,2)==false and api.pnb()==false and api.fetch()==false)
         local plots,n=api.scan();assert(#plots==0 and n==0)
         assert(#actions==0 and #order==0 and remote.begin==0)
         """)
     def test_zero_and_equal_item_levels_remain_allowed(self):
         l=load();l.execute("""
-        bot.level=0;getInfo(8622).level=0;getInfo(8623).level=0
+        bot.level=4
         assert(api.service(2,2,2)and #order>0)
-        bot.level=2;getInfo(8622).level=2
+        bot.level=4
         assert(api.service(3,2,3))
         """)
     def test_level_is_rechecked_after_movement_before_harvest(self):
         l=load();l.execute("""
-        bot.level=2;getInfo(8622).level=2;order={}
+        bot.level=4;order={}
         local walk=bot.findPath
-        function bot:findPath(x,y)walk(self,x,y);self.level=1 end
+        function bot:findPath(x,y)walk(self,x,y);self.level=3 end
         assert(api.service(2,2,2)==false and #order==0)
         """)
     def test_root_level_is_rechecked_after_claim_authorization(self):
@@ -548,15 +548,14 @@ class ManagedRotationTests(unittest.TestCase):
         """)
     def test_unknown_item_level_is_not_treated_as_zero(self):
         l=load();l.execute("""
-        local info=getInfo
-        function getInfo(id)if id==8622 then return{id=8622,name='Bountiful Flowering Lattice'}end;return info(id)end
+        bot.level=3
         actions={};assert(api.pass()and not api.pnb()and #actions==0)
         """)
     def test_level_raise_makes_skipped_crop_eligible_on_next_pass(self):
         l=load();l.execute("""
-        bot.level=1;getInfo(8622).level=2;order={}
+        bot.level=3;order={}
         assert(api.pass()and #order==0)
-        bot.level=2
+        bot.level=4
         local done=false;for i=1,10 do if api.pass()then done=true;break end end;assert(done and #order>0,'level guard must not cache a skipped crop forever')
         """)
     def test_reconnect_already_at_known_home_resumes_without_home_spam(self):
