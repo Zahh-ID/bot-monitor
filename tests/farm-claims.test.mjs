@@ -110,6 +110,60 @@ test('server prioritizes farms still waiting for a full scan',async()=>{
   assert.equal(a.world,'FARM1');
 });
 
+test('every claim prefers ready corpse or garland before other crops',async()=>{
+  const {store,raw}=simulated(1);
+  store.context=async req=>({
+    bot:{_id:req.bot_index,session:'S'+req.bot_index,level:13},
+    cfg:{generation:'G',value:{settings:{work:{max_bots_per_farm:1,lease_ms:120000}}}},
+    assigned:{
+      farms:[
+        {id:'monk',world:'MONK1',door:'ID',item_id:8700,enabled:true},
+        {id:'corpse',world:'COR1',door:'ID',item_id:8706,enabled:true},
+        {id:'garland',world:'GAR1',door:'ID',item_id:8634,enabled:true}
+      ],
+      enabled:true,
+      settings:{work:{max_bots_per_farm:1,lease_ms:120000}}
+    },
+    settings:workSettings({work:{max_bots_per_farm:1}}),
+    id:'G'
+  });
+  store.reports=new Map([
+    ['MONK1:8700',{trees:100,ready:40,growing:60,observed_at:new Date(1000)}],
+    ['COR1:8706',{trees:100,ready:20,growing:80,observed_at:new Date(1000)}],
+    ['GAR1:8634',{trees:100,ready:30,growing:70,observed_at:new Date(1000)}]
+  ]);
+  const first=await store.claim_farm(raw(1,{after_farm_id:'monk'}));
+  assert.equal(first.world,'COR1');
+  const second=await store.claim_farm(raw(2,{after_farm_id:'corpse'}));
+  assert.equal(second.world,'GAR1');
+});
+
+test('other crops are used only when corpse and garland are not ready',async()=>{
+  const {store,raw}=simulated(1);
+  store.context=async req=>({
+    bot:{_id:req.bot_index,session:'S'+req.bot_index,level:13},
+    cfg:{generation:'G',value:{settings:{work:{max_bots_per_farm:1,lease_ms:120000}}}},
+    assigned:{
+      farms:[
+        {id:'corpse',world:'COR1',door:'ID',item_id:8706,enabled:true},
+        {id:'garland',world:'GAR1',door:'ID',item_id:8634,enabled:true},
+        {id:'monk',world:'MONK1',door:'ID',item_id:8700,enabled:true}
+      ],
+      enabled:true,
+      settings:{work:{max_bots_per_farm:1,lease_ms:120000}}
+    },
+    settings:workSettings({work:{max_bots_per_farm:1}}),
+    id:'G'
+  });
+  store.reports=new Map([
+    ['COR1:8706',{trees:100,ready:2,growing:98,observed_at:new Date(1000),remaining_min_s:40,remaining_max_s:80}],
+    ['GAR1:8634',{trees:100,ready:1,growing:99,observed_at:new Date(1000),remaining_min_s:40,remaining_max_s:80}],
+    ['MONK1:8700',{trees:100,ready:40,growing:60,observed_at:new Date(1000)}]
+  ]);
+  const granted=await store.claim_farm(raw(1,{after_farm_id:'monk'}));
+  assert.equal(granted.world,'MONK1');
+});
+
 test('level routing prefers the first farm group before lattice fallback',async()=>{
   const {store,raw}=simulated(1);
   store.context=async req=>({
