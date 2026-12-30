@@ -343,4 +343,19 @@ class ClientTests(unittest.TestCase):
         response=original;client:advance(40000);client:sync(true)
         assert(client:beginRoot('TEST',6,3),'uncertain claim must expire after its lease and settling window')
         """)
+    def test_farm_claim_http_is_allowed_while_world_is_exit(self):
+        l=load();l.execute("""
+        client:initialConfig()
+        function bot:getWorld()return{name='EXIT'}end
+        client:advance(3000)
+        local r,err=client:request('claim_farm',{request_id='exit-claim'})
+        assert(err~='world transfer; reports retained for reconnect')
+        """)
+    def test_http_continues_when_getTile_throws_after_register(self):
+        l=load();l.execute("""
+        function bot:getWorld()return{name='TEST',getTile=function()error('tile not ready')end}end
+        client:initialConfig()
+        client:advance(3000)
+        assert(client:sync(true)and client.healthy,'claim/sync HTTP must not require a ready tile')
+        """)
 if __name__=='__main__':unittest.main()

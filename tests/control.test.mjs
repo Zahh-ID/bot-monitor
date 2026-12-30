@@ -6,6 +6,7 @@ test('per bot assignments preserve global visit order and merge overrides',()=>{
 test('reject malformed grids, thresholds, unsafe claims and duplicates',()=>{for(const change of [c=>c.settings.seed_store_at=100,c=>c.settings.pack_storage.start_x=99,c=>c.settings.roots.require_claim=false,c=>c.bots.push(c.bots[0]),c=>c.farms[0].world='bad|world',c=>{c.settings.roots.lease_ms=30000;c.settings.roots.renew_ms=20000}]){const c=defaults();change(c);assert.throws(()=>validateConfig(c))}});
 test('reject prototype keys and unknown overrides',()=>{assert.throws(()=>merge(defaults().settings,{unsupported:1}));assert.throws(()=>merge(defaults().settings,JSON.parse('{"__proto__":{"x":1}}')))});
 test('allow no enabled farms so workers can idle during editing',()=>{const c=defaults();c.farms=[];assert.equal(validateConfig(c).farms.length,0)});
+test('allow an empty Discord workspace so each user can add their own bots',async()=>{const{emptyWorkspace}=await import('../lib/config.mjs');const c=validateConfig(emptyWorkspace());assert.equal(c.farms.length,0);assert.equal(c.bots.length,0)});
 
 test('per-bot overrides can add a supported intermediate seed destination',()=>{const c=defaults();c.bots[0].overrides={seed_storages:{8701:structuredClone(c.settings.pack_storage)}};validateConfig(c);assert.equal(effective(c,1).settings.seed_storages[8701].world,'444DA')});
 

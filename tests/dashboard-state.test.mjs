@@ -14,7 +14,7 @@ test('dashboard returns five newest logs without truncating worker command deliv
  const bot={_id:7,desired_mode:'running',last_seen:new Date()};
  const commands=Array.from({length:30},(_,i)=>({_id:'command-'+(i+1),generation:cfg.generation,seq:i+1,bot_index:7,status:'requested',action:'start'}));
  const events=Array.from({length:30},(_,i)=>({_id:'event-'+(i+1),at:new Date(i*1000),type:'command_requested'}));
- const data={config:[cfg],bots:[bot],commands,events,claims:[],storage:[],tile_ledgers:[],farm_claims:[]};
+ const data={config:[cfg],bots:[bot],commands,events,claims:[],storage:[],tile_ledgers:[],farm_claims:[],farm_scans:[]};
  const matches=(doc,query)=>Object.entries(query).every(([k,v])=>v&&typeof v==='object'&&'$in'in v?v.$in.includes(doc[k]):doc[k]===v);
  const db={collection(name){const rows=data[name.replace('test_','')];assert.ok(rows);return{
   async findOne(query){return rows.find(d=>matches(d,query));},

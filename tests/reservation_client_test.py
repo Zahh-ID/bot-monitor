@@ -206,6 +206,72 @@ class DraftClientTests(unittest.TestCase):
         for i=1,500 do assert(not client:reserveWork('TEST',8622,'plant',tiles,200,0))end
         local n=0;for _,r in ipairs(requests)do if r.action=='reserve_work'then n=n+1 end end;assert(n==1)
         """)
+    def test_farm_claim_busy_does_not_mark_bot_unhealthy(self):
+        l=load();l.execute("""
+        server.config.settings.work={max_bots_per_farm=5,lease_ms=120000,renew_ms=30000}
+        client.remoteConfig.settings.work=server.config.settings.work
+        client.farmClaimsSupported=true
+        client.healthy=true
+        local original=response
+        function response(action,p)
+         local status,r=original(action,p)
+         if type(r)=='table'then r.capabilities={mixed_work=true,farm_claims=true}end
+         if action=='claim_farm' then return 503,{error='Farm claims busy; retry later',retry_ms=1000} end
+         return status,r
+        end
+        client:advance(3000)
+        assert(client:claimFarm()==nil)
+        assert(client.healthy)
+        assert(client.retryAt>client.elapsed)
+        assert(client.farmClaimError:find('busy',1,true))
+        """)
+    def test_farm_claim_works_while_world_is_exit(self):
+        l=load();l.execute("""
+        server.config.settings.work={max_bots_per_farm=5,lease_ms=120000,renew_ms=30000}
+        client.remoteConfig.settings.work=server.config.settings.work
+        client.farmClaimsSupported=true
+        local original=response
+        function response(action,p)
+         local status,r=original(action,p)
+         if type(r)=='table'then r.capabilities={mixed_work=true,farm_claims=true}end
+         if action=='claim_farm'then return 200,{granted=true,farm_id='a',world='TEST',item_id=8622,door='ID',token='F1',remaining_ms=120000,server_time=1000000000000+clock}end
+         return status,r
+        end
+        function bot:getWorld()return{name='EXIT'}end
+        client:advance(3000)
+        local claim=client:claimFarm()
+        assert(claim and claim.farm_id=='a'and claim.token=='F1')
+        """)
+    def test_farm_claim_survives_changing_subserver_after_exit_online(self):
+        l=load();l.execute("""
+        server.config.settings.work={max_bots_per_farm=5,lease_ms=120000,renew_ms=30000}
+        client.remoteConfig.settings.work=server.config.settings.work
+        client.farmClaimsSupported=true
+        local original=response
+        function response(action,p)
+         local status,r=original(action,p)
+         if type(r)=='table'then r.capabilities={mixed_work=true,farm_claims=true}end
+         if action=='claim_farm'then return 200,{granted=true,farm_id='a',world='TEST',item_id=8622,door='ID',token='F1',remaining_ms=120000,server_time=1000000000000+clock}end
+         return status,r
+        end
+        function bot:getWorld()return{name='EXIT'}end
+        client:advance(3000)
+        local claim=client:claimFarm()
+        assert(claim and claim.token=='F1')
+        local hops=0
+        bot.status=26
+        function onSleep(ms)
+         hops=hops+1
+         if hops==1 or hops==3 then bot.status=1 else bot.status=26 end
+         if hops>=4 then bot.status=1 end
+        end
+        client:checkpoint()
+        assert(client.farmClaim and client.farmClaim.token=='F1','several warp subserver hops must keep the farm claim')
+        bot.status=0
+        function onSleep(ms) bot.status=1 end
+        client:checkpoint()
+        assert(client.farmClaim==nil)
+        """)
     def test_draft_full_lua_files_compile_without_running(self):
         l=LuaRuntime(unpack_returned_tuples=True)
         l.execute('function check(s)local f,e=load(s);assert(f,e)end')

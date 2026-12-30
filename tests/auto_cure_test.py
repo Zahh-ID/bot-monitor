@@ -7,7 +7,7 @@ ROOT=Path(__file__).resolve().parents[1]
 SETUP=r'''
 BotStatus={online=1};Event={game_message=1};clock=0;hooks={};actions={};logs={}
 world='FARM';phase='harvesting_tree';malady='Gem Cuts';recovering=false
-bot={status=1,x=10,y=10,auto_collect=true}
+bot={status=1,x=10,y=10,auto_collect=true,level=99}
 setmetatable(bot,{__index=function(_,k)if k=='malady'then return ({['Gem Cuts']=2,['Torn Punching Muscle']=1,['Brainworms']=8})[malady]or 0 end end})
 function addEvent(k,f)hooks[k]=f end
 function removeEvent(k)hooks[k]=nil end
@@ -97,6 +97,18 @@ class AutoCureTests(unittest.TestCase):
         assert(clock==0 and #actions==0,'native detection sent chat or waited')
         bot.status=26;assert(not cure:check());bot.status=1
         bot.malady=0;assert(not cure:check())
+        """)
+    def test_cure_route_never_starts_below_level_16(self):
+        l=load();l.execute("""
+        malady='Gem Cuts'
+        for _,level in ipairs({1,15})do
+         bot.level=level
+         assert(not cure:check(),'level '..level..' started a cure check')
+         cure:run()
+         assert(#actions==0 and world=='FARM','level '..level..' started the cure route')
+        end
+        bot.level=nil;assert(not cure:check());cure:run();assert(#actions==0)
+        bot.level=16;assert(cure:check())
         """)
     def test_only_requested_maladies_start_cure(self):
         for name,wanted in [('Gem Cuts',True),('Torn Punching Muscle',True),('Brainworms',False),(None,False)]:

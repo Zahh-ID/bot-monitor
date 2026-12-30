@@ -7,7 +7,8 @@ return function(options)
   local ok,n=pcall(function()
    local w=bot:getWorld();local name=w and w.name
    if not name or name==''or name:upper()=='EXIT'then return end
-   if type(w.getTile)=='function'and not w:getTile(bot.x,bot.y)then return end
+   -- HTTP only needs a real world name. A missing/throwing getTile must not
+   -- strand farm claims after a successful register.
    return name:upper()
   end)
   if ok then return n end
@@ -22,9 +23,9 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
- self.version='2026-12-29.1'
+ self.version='2026-12-29.6'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-29.1; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
+ log('Runner 2026-12-29.6; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
  self.healthReports={};self.healthKnown={};self.transfers={};self.transferSequence=0;self.farmReports={};self.deferredScans={}
  self.completedVisits={};self.visitSequence=0
  function self:serverNow()
@@ -71,7 +72,8 @@ return function(options)
   if bot.status~=BotStatus.online then self.healthy=false;return nil,'bot offline; HTTP suspended',0 end
   if self.inFlight then return nil,'HTTP request already pending',0 end
   if self.elapsed<self.retryAt then return nil,self.retryError or'HTTP retry backoff',0 end
-  if action~='register'and not loadedWorld()then
+  local farmClaimAction=action=='claim_farm'or action=='renew_farm'or action=='release_farm'
+  if action~='register'and not farmClaimAction and not loadedWorld()then
    self.healthy=false;self.worldPending=true;self.nextSyncAllowed=self.elapsed+1000
    return nil,'world transfer; reports retained for reconnect',0
   end
@@ -89,14 +91,19 @@ return function(options)
   end)
   self.inFlight=false
   local function failed(message,status,data)
-   self.healthy=false;self.failures=self.failures+1;self.retryError=tostring(message)
+   self.retryError=tostring(message)
+   if status==503 and (action=='claim_farm' or action=='renew_farm' or action=='release_farm') then
+    self.retryAt=self.elapsed+math.max(1000,data and type(data.retry_ms)=='number'and data.retry_ms or 1000)
+    return nil,self.retryError,status
+   end
+   self.healthy=false;self.failures=self.failures+1
    local backoff=math.min(60000,5000*2^math.min(4,self.failures-1))
    if data and type(data.retry_ms)=='number'then backoff=math.max(backoff,math.min(90000,data.retry_ms))end
    self.retryAt=self.elapsed+backoff
    return nil,self.retryError,status
   end
   if not ok or not r or(r.error and r.error~=0)then
-   if action~='register'and(not loadedWorld()or requestWorld~=loadedWorld())then
+   if action~='register'and not farmClaimAction and(not loadedWorld()or requestWorld~=loadedWorld())then
     self.healthy=false;self.worldPending=true;self.nextSyncAllowed=self.elapsed+1000
     return nil,'world transfer; reports retained for reconnect',0
    end
@@ -200,7 +207,11 @@ return function(options)
   self.healthy=false;self.phase='connecting'
   self:releaseRoot() -- local revocation; request() cannot send while offline
   self.pendingClaim=nil;self.pendingWork=nil
-  log('Offline; HTTP suspended; waiting for native reconnect')
+  if bot.status==26 or(BotStatus.changing_subserver~=nil and bot.status==BotStatus.changing_subserver)then
+   log('Changing subserver; HTTP suspended until online')
+  else
+   log('Offline; HTTP suspended; waiting for native reconnect')
+  end
   repeat bot.auto_collect=false;self:wait(1000)until bot.status==BotStatus.online
   self.nextPoll=0;self.nextSyncAllowed=0
   log('Online; resuming dashboard sync')

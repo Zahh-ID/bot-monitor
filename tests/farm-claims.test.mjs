@@ -131,6 +131,25 @@ test('server waits when every scanned farm is under 10 percent ready',async()=>{
   assert.equal(denied.reason,'farms_not_ready');
 });
 
+test('many simultaneous farm claims keep retrying the ledger instead of giving up',async()=>{
+  const {store,raw,doc}=simulated(5);
+  store.context=async req=>({
+    bot:{_id:req.bot_index,session:'S'+req.bot_index},
+    cfg:{generation:'G',value:{settings:{work:{max_bots_per_farm:5,lease_ms:120000}}}},
+    assigned:{farms:[
+      {id:'farm-1',world:'FARM1',door:'ID',item_id:8622,enabled:true},
+      {id:'farm-2',world:'FARM2',door:'ID',item_id:8622,enabled:true},
+      {id:'farm-3',world:'FARM3',door:'ID',item_id:8622,enabled:true},
+      {id:'farm-4',world:'FARM4',door:'ID',item_id:8622,enabled:true}
+    ],enabled:true,settings:{work:{max_bots_per_farm:5,lease_ms:120000}}},
+    settings:workSettings({work:{max_bots_per_farm:5}}),
+    id:'G'
+  });
+  const grants=await Promise.all(Array.from({length:12},(_,i)=>store.claim_farm(raw(i+1))));
+  assert.equal(grants.filter(g=>g.granted).length,12);
+  assert.equal(doc().claims.length,12);
+});
+
 test('farm claims read compact scan docs instead of every bot observation',async()=>{
   let botReads=0;
   const scans=[

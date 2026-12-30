@@ -9,15 +9,20 @@ npm ci
 npm run dev
 ```
 
-Open http://localhost:3200 and use the existing `MONITOR_TOKEN`. The original charcoal/blue palette is retained. Configuration drafts survive background polling; publish uses a revision check so another browser cannot silently overwrite an edit. Publishing changes settings, not game state. Workers acknowledge the applied revision after a safe farm transition.
+Open http://localhost:3200 and login with Discord. Each Discord user sees only the bots and farms they added. The original charcoal/blue palette is retained. Configuration drafts survive background polling; publish uses a revision check so another browser cannot silently overwrite an edit. Publishing changes settings, not game state. Workers acknowledge the applied revision after a safe farm transition.
 
 Environment:
 
 - `MONGODB_URI`: existing MongoDB connection (server only).
 - `MONGODB_DB`: existing database, default `vendindex`.
-- `MONITOR_TOKEN`: dashboard/admin credential.
-- `ROTATION_BOT_TOKEN`: separate random bot credential, at least 24 characters. Never use the admin token in Lua.
+- `MONITOR_TOKEN`: fallback cookie signing secret when `SESSION_SECRET` is unset. Dashboard login is Discord only.
+- `ROTATION_BOT_TOKEN`: separate random bot credential, at least 24 characters. Never use the admin token in Lua. Owner bots keep using this token.
 - `ROTATION_PUBLIC_URL`: optional reachable public origin used in downloaded runners. Defaults to the origin of the download request. A localhost runner is for Lucifer on this computer; a remote VPS needs a reachable deployed origin.
+- `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET`: Discord OAuth app credentials for dashboard login.
+- `DISCORD_REDIRECT_URI`: optional exact callback URL. Defaults to `{origin}/api/auth/discord/callback`. The origin uses the request host, and a `0.0.0.0` bind address is rewritten to `localhost`. Register both `http://localhost:3200/api/auth/discord/callback` and the live HTTPS callback in the Discord app.
+- `DISCORD_OWNER_ID`: optional Discord user id that keeps the existing shared workspace. If unset, the first Discord login becomes the owner.
+- `SESSION_SECRET`: optional cookie signing secret. Defaults to `MONITOR_TOKEN`.
+- `REDIS_URL`: optional Render Key Value URL for dashboard state cache. On Render use the internal URL. Localhost needs the external URL with this machine's IP allowed. If Redis is missing or unreachable, the dashboard still loads from MongoDB.
 
 The local `.env.local` contains the existing admin credential and a generated bot credential. It remains ignored. On Vercel, configure both credentials independently in the project environment before deploying this version. No DB credentials are embedded in Lua.
 
@@ -135,7 +140,7 @@ The shared action bar offers **Start all**, **Pause all**, **Resume all** and **
 
 ## Auto Cure during root rotation
 
-The combined runner includes `lua/auto-cure.lua`, synced from `automation/malady/ROTATION_AUTO_CURE.lua`. Farming reads native `bot.malady` at safe checkpoints, without chat or reply waits. The BPJS cure destination retains the `/status` reply hook. Gem Cuts and Torn Punching Muscle trigger a cure trip unless Recovering is active. Collection is disabled and all plot/root reservations are released before departing. The interrupted operation is unwound, so an old farm/PNB action cannot execute in BPJS.
+The combined runner includes `lua/auto-cure.lua`, synced from `automation/malady/ROTATION_AUTO_CURE.lua`. Farming reads native `bot.malady` at safe checkpoints, without chat or reply waits. The BPJS cure destination retains the `/status` reply hook. Gem Cuts and Torn Punching Muscle trigger a cure trip unless Recovering is active. Collection is disabled and all plot/root reservations are released before departing. The interrupted operation is unwound, so an old farm/PNB action cannot execute in BPJS. Bots below level 16 never start the cure route; curing begins only at level 16 or higher.
 
 Each trip verifies BPJS `(2,52)` → `(3,52)` enter → WATER `(37,35)` → `(28,35)` enter → BPJS `(5,52)` → `(9,52)` using single-tile `moveTo` with one second between verified steps → `enter(1)` → `(62,29)` → path to `(73,26)`. Portal arrivals first wait for two seconds of stable world/position data before correction. Misplaced arrivals are corrected one adjacent path node at a time, including the final route to (73,26); each exact position is confirmed before the next node is sent. A missing path, a newly blocked step or an unexpected position restarts the route from BPJS under the existing warp cooldown. Disconnects restart the verified route after native reconnect. Collection remains off throughout the route and cure wait; the dashboard phase is `curing`.
 
@@ -225,3 +230,23 @@ Register and farming HTTP calls both wait up to 30 seconds. This covers slow Ren
 ### Server farm assignment uses a 10% ready list
 
 When a per-farm bot limit is on, new farm claims first visit enabled farms that still have no full scan. After that, they prefer farms whose latest scan, aged by stored remaining grow time, is at least 10% ready. A bot already holding or preferring its current farm keeps that visit. If no farm is ready, workers wait. Claim assignment reads a compact latest-scan collection so retries do not reload every bot observation document.
+
+### Farm claim busy replies stay retryable (runner 2026-12-29.2)
+
+When every bot asks for a farm at once, a busy claim ledger now retries instead of dropping most requests. HTTP 503 from that path no longer marks the bot unhealthy, so the wait loop can claim again. The runner logs the claim error beside `Waiting for a farm slot`.
+
+### Farm claims work from EXIT (runner 2026-12-29.3)
+
+Register succeeds while a bot is on EXIT, but later sync used to require a loaded non-EXIT world. That made the bot unhealthy, so `claimFarm()` never sent HTTP and the runner sat on `Waiting for a farm slot` without warping. Claim, renew, and release now continue from EXIT while the bot is online. After a grant, the runner warps into the assigned farm.
+
+### EXIT is online, then the bot changes subserver (runner 2026-12-29.4)
+
+EXIT with `BotStatus.online` is a connected state. After that online moment Lucifer reports `changing_subserver` (26), then online again. HTTP stays suspended during the hop. The farm claim is kept through `changing_subserver` and is released only on a real disconnect.
+
+### Warp hops changing_subserver several times (runner 2026-12-29.5)
+
+A warp or login does not finish on the first online tick. Lucifer reports `changing_subserver` more than once, often with EXIT in between. The runner waits until online holds for 2 seconds before claiming, warping again, or treating the hop as finished. Re-warp stays gated by that settle and the existing 10 second warp cooldown.
+
+### Cure route waits for level 16 (runner 2026-12-29.6)
+
+A bot below level 16 never starts the BPJS cure route, even with Gem Cuts or Torn Punching Muscle. The route starts only when `bot.level` is 16 or higher.

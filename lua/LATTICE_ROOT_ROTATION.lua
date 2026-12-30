@@ -62,6 +62,8 @@ end
 -- whole-second API calls as BUILD_SOIL_FARM; fractional listenEvents calls
 -- must not be mistaken for elapsed time or a dispatched server response.
 local function checkCureArrival()
+ local level=bot.level
+ if type(level)~="number"or level<16 then return end
  if cureMonitor and not curing and cureMonitor:check()then
   bot.auto_collect=false
   REMOTE:releaseRoot() -- release all reserved plots before any cure-route movement
@@ -104,15 +106,34 @@ local function access(x,y)
  local value=bot:getWorld():hasAccess(x,y)
  return value==true or value==1 or value==2
 end
+local hopEpoch=0
 local function waitOnline()
  if not online()then REMOTE:releaseWork()end
  local reconnected=false
- while not online()do
+ local function hold()
   if REMOTE then REMOTE:setPhase("connecting");REMOTE:checkpoint()end
   reconnected=true;bot.auto_collect=false;synced=nil
   note("Waiting for native reconnect");pause(1000)
  end
- if reconnected then warpAt=elapsed end -- let native login/world initialization settle before another warp
+ while not online()do hold()end
+ local epoch=REMOTE and REMOTE.offlineEpoch or 0
+ if reconnected or epoch~=hopEpoch then
+  -- Login and warp each hop changing_subserver several times. The first
+  -- online tick is not settled; wait until online holds before warp/claim.
+  warpAt=elapsed
+  local stableAt=elapsed
+  while true do
+   if not online()then
+    while not online()do hold()end
+    warpAt=elapsed;stableAt=elapsed
+   elseif elapsed-stableAt>=2000 then
+    break
+   else
+    pause(100)
+   end
+  end
+  hopEpoch=REMOTE and REMOTE.offlineEpoch or epoch
+ end
 end
 local function loaded(n)
  -- Native world/tile userdata can be invalidated during login or a world swap.
@@ -1214,7 +1235,7 @@ local function claimAssignedFarm(afterId,preferId)
    return claim.index
   end
   REMOTE:setPhase("waiting_farm")
-  note("Waiting for a farm slot")
+  note("Waiting for a farm slot"..(REMOTE.farmClaimError and (": "..tostring(REMOTE.farmClaimError)) or ""))
   local waitMs=math.max(500,(REMOTE.nextFarmClaim or 0)-(REMOTE.elapsed or 0))
   pause(math.min(3000,waitMs))
  end
@@ -1231,7 +1252,7 @@ local function ensureFarmClaim()
  local claim=REMOTE:claimFarm(nil,prefer)
  if claim and claim.farm_id==prefer then return true end
  REMOTE:setPhase("waiting_farm")
- note("Waiting for a farm slot")
+ note("Waiting for a farm slot"..(REMOTE.farmClaimError and (": "..tostring(REMOTE.farmClaimError)) or ""))
  return false
 end
 local function initialize(farmIndex)

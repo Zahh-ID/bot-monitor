@@ -8,7 +8,12 @@ return function(ctx)
   self.restartReason=reason;error(restart,0)
  end
  local cures={[1]=true,[2]=true}
+ local CURE_LEVEL=16
  local ids={['torn punching muscle']=1,['gem cuts']=2}
+ local function cureLevelAllowed()
+  local ok,level=pcall(function()return bot.level end)
+  return ok and type(level)=='number'and level>=CURE_LEVEL
+ end
  local function receive(text)
   if type(text)~='string'then return end
   local msg=text:match('msg|([^\r\n]*)');if not msg then return end
@@ -65,6 +70,7 @@ return function(ctx)
   -- Farming uses the native value only: no chat, event wait, HTTP or sleep.
   -- BPJS still uses statusCheck()/the existing hook to confirm the cure.
   if self.routing or bot.status~=BotStatus.online then return false end
+  if not cureLevelAllowed()then return false end
   local ok,id=pcall(function()return bot.malady end)
   if not ok or type(id)~='number'or id<0 or id%1~=0 then return false end
   if self.curedNativeId then
@@ -198,6 +204,10 @@ return function(ctx)
   end
  end
  function self:run()
+  if not cureLevelAllowed()then
+   ctx.log('Cure skipped: bot level '..tostring(bot.level)..' is below '..CURE_LEVEL)
+   return
+  end
   self.routing=true
   -- Caller's reservations were released before interrupting its farm/PNB pass.
   bot.auto_collect=false
