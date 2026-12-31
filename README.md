@@ -264,3 +264,7 @@ If the BPJS cure route starts or lands on EXIT, the runner waits for the hop to 
 ### Storage drop retry limit (runner 2026-12-31.2)
 
 Storage occupancy reads native dropped-object lists, including userdata collections. A drop is confirmed by a carried-count decrease or by more of that item appearing on the target tile. If the same tile stays unconfirmed after three requests, the runner moves to the next storage tile instead of repeating that drop.
+
+### Storage scan CPU (runner 2026-12-31.3)
+
+A storage drop scan loads the world map once, then checks each tile from that snapshot. It does not walk every world tile again for every storage slot. Pending drop checks also wait for the drop interval before rescanning occupancy.

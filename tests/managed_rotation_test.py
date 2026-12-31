@@ -770,6 +770,16 @@ class ManagedRotationTests(unittest.TestCase):
         for _,a in ipairs(actions)do if a[1]=='drop'then targets[#targets+1]=a end end
         assert(#targets>=2,'unconfirmed drop never moved to another tile')
         """)
+    def test_storage_drop_scan_does_not_reload_the_full_map_for_every_tile(self):
+        l=load();l.execute("""
+        inventory={[8623]=180};actions={}
+        local tiles=storage.getTiles;local scans=0
+        function storage:getTiles()
+         scans=scans+1;return tiles(self)
+        end
+        assert(api.store(false));assert(inventory[8623]==80)
+        assert(scans<40,'storage scan reloaded the full map '..scans..' times')
+        """)
     def test_tree_no_longer_ready_after_path_lookup_is_not_visited(self):
         l=load();l.execute("""
         actions={};order={};local path=bot.getPath

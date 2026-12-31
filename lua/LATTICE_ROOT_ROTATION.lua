@@ -387,7 +387,6 @@ local function occupancy()
 end
 local function capacity(x,y,cells)
  if not present(activeStorage.world:upper())or synced~=activeStorage.world:upper()then return nil,"world not synchronized" end
- if not loaded(activeStorage.world:upper())then return nil,"world not loaded" end
  local t,s=tile(x,y),tile(x-1,y)
  if not t or not s then return nil,"missing tile" end
  -- Dropping/moving is not building: native getPath determines movement.
@@ -410,12 +409,14 @@ local function sendDrop(id,x,y,keep)
  keep=keep or 0
  guard();bot.auto_collect=false
  if not present(activeStorage.world:upper())or bot.x~=x-1 or bot.y~=y then return false end
- local room=capacity(x,y)
+ local cells=occupancy()
+ local room=capacity(x,y,cells)
  if not room or room<=0 or count(id)<=keep then return false end
  bot:setDirection(false)
  -- Recheck after facing. No facing sleep, no drop at the entry or an old position.
  if not present(activeStorage.world:upper())or bot.x~=x-1 or bot.y~=y then return false end
- room=capacity(x,y)
+ cells=occupancy()
+ room=capacity(x,y,cells)
  if not room or room<=0 then return false end
  local before=count(id);local amount=math.min(before-keep,room)
  if amount<=0 then return false end
@@ -449,20 +450,20 @@ local function dropItem(id,keep,custom)
     clearHealth(name(),"storage_blocked")
     log("Drop confirmed: item="..p.id.." carried="..count(p.id))
     pendingDrop=nil
+   elseif elapsed-p.sent<math.max(500,native("drop"))then
+    pause(100)
    else
     local room=capacity(p.x,p.y)
     if room==nil then pause(500)
     elseif room<=0 then pendingDrop=nil;advance()
-    elseif elapsed-p.sent>=math.max(500,native("drop"))then
-     if(p.tries or 1)>=3 then
-      log("Drop unconfirmed: item="..p.id.." carried="..count(p.id).." target="..p.x..","..p.y.."; next tile")
-      pendingDrop=nil;advance()
-     elseif walk(p.x-1,p.y)then
-      if count(p.id)<p.before then pendingDrop=nil
-      else sendDrop(p.id,p.x,p.y,p.keep)end
-     elseif count(p.id)>=p.before then
-      pendingDrop=nil;advance()
-     end
+    elseif(p.tries or 1)>=3 then
+     log("Drop unconfirmed: item="..p.id.." carried="..count(p.id).." target="..p.x..","..p.y.."; next tile")
+     pendingDrop=nil;advance()
+    elseif walk(p.x-1,p.y)then
+     if count(p.id)<p.before then pendingDrop=nil
+     else sendDrop(p.id,p.x,p.y,p.keep)end
+    elseif count(p.id)>=p.before then
+     pendingDrop=nil;advance()
     end
     if pendingDrop then pause(100)end
    end
