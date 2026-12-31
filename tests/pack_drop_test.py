@@ -1,4 +1,4 @@
-"""Custom items drop in shop storage, never in the cutting / Grow Spray world."""
+"""Custom items drop with cuttings, never in bought store-pack storage."""
 from pathlib import Path
 import runpy
 import unittest
@@ -10,7 +10,7 @@ inventory={[8740]=200,[1234]=75,[5678]=50,[8623]=50,[8622]=5,[999]=12}
 local original=bot.drop
 function bot:drop(id,n)
  if id~=1234 and id~=5678 then return original(self,id,n)end
- assert(current==shop and not self.auto_collect,'custom drop outside shop storage')
+ assert(current==pack and not self.auto_collect,'custom drop outside cutting storage')
  assert(self.status==BotStatus.online and current:getTile(self.x,self.y).fg==0 and current:getTile(self.x+1,self.y).fg==0,'unsafe drop position')
  local stacks,total=0,0
  for _,o in pairs(current.objects)do if math.floor(o.x/32+.49)==self.x+1 and math.floor(o.y/32)==self.y then stacks=stacks+1;total=total+o.count end end
@@ -20,26 +20,30 @@ end
 '''
 
 class PackDropTests(unittest.TestCase):
-    def test_cutting_visit_keeps_custom_items_for_shop_storage(self):
+    def test_cutting_visit_drops_custom_items_with_cuttings(self):
         l=load();l.execute(SETUP);l.execute("""
-        assert(api.store(false));assert(current==shop)
+        assert(api.store(false));assert(current==pack)
         assert(inventory[1234]==10 and inventory[5678]==50 and inventory[999]==12)
         assert(inventory[8623]==50 and inventory[8622]==5 and inventory[8740]==0)
         local packVisits,shopVisits=0,0
         for _,a in ipairs(actions)do
          if a[1]=='warp'and a[2]=='PACK'then packVisits=packVisits+1 end
          if a[1]=='warp'and a[2]=='SHOP'then shopVisits=shopVisits+1 end
+         assert(not(a[1]=='drop'and a[2]==1234 and a[4]=='SHOP'),'custom drop entered pack storage')
         end
-        assert(packVisits==1 and shopVisits==1,'cuttings and custom drops must use different worlds')
+        assert(packVisits==1 and shopVisits==0,'custom drops must share the cutting world')
         """)
-    def test_seed_storage_trip_does_not_drop_custom_items(self):
-        l=load();l.execute(SETUP);l.execute("inventory[8740]=0;inventory[8623]=180;assert(api.store(false));assert(inventory[1234]==10 and current==shop)")
+    def test_seed_storage_trip_does_not_drop_custom_items_in_seed_world(self):
+        l=load();l.execute(SETUP);l.execute("""
+        inventory[8740]=0;inventory[8623]=180;assert(api.store(false));assert(inventory[1234]==10 and current==pack)
+        for _,a in ipairs(actions)do assert(not(a[1]=='drop'and a[2]==1234 and a[4]=='STORE'),'custom drop in seed storage')end
+        """)
     def test_rejected_custom_drop_rescans_capacity_before_retry(self):
         l=load();l.execute(SETUP);l.execute("""
         local drop=bot.drop;local rejected=false
         function bot:drop(id,n)
          if id==1234 and not rejected then
-          rejected=true;for i=1,20 do object(shop,999,200,self.x+1,self.y)end
+          rejected=true;for i=1,20 do object(pack,999,200,self.x+1,self.y)end
           return
          end
          return drop(self,id,n)
@@ -48,15 +52,15 @@ class PackDropTests(unittest.TestCase):
         """)
     def test_disabled_list_does_not_drop_custom_items(self):
         l=load();l.execute(SETUP);l.execute("cfg.pack_drops.enabled=false;assert(api.store(false));assert(inventory[1234]==75)")
-    def test_custom_items_alone_visit_shop_storage_not_cuttings(self):
+    def test_custom_items_alone_visit_cutting_storage_not_pack_storage(self):
         l=load();l.execute(SETUP);l.execute("""
-        inventory[8740]=0;assert(api.store(false));assert(current==shop and inventory[1234]==10)
-        for _,a in ipairs(actions)do assert(not(a[1]=='warp'and a[2]=='PACK'),'custom drops entered cutting storage')end
+        inventory[8740]=0;assert(api.store(false));assert(current==pack and inventory[1234]==10)
+        for _,a in ipairs(actions)do assert(not(a[1]=='warp'and a[2]=='SHOP'),'custom drops entered bought-pack storage')end
         """)
     def test_full_cells_and_white_door_are_skipped_using_existing_guards(self):
         l=load();l.execute(SETUP);l.execute("""
-        shop:getTile(1,4).fg=6
-        for i=1,20 do object(shop,999,200,2,4)end
+        pack:getTile(1,4).fg=6
+        for i=1,20 do object(pack,999,200,2,4)end
         assert(api.store(false));assert(inventory[1234]==10)
         """)
     def test_current_crop_materials_and_builtin_outputs_keep_existing_rules(self):
@@ -66,21 +70,17 @@ class PackDropTests(unittest.TestCase):
         """)
     def test_keep_above_carried_count_does_not_send_custom_drop(self):
         l=load();l.execute(SETUP);l.execute("cfg.pack_drops.items[1].keep=100;inventory[8740]=0;assert(not api.store(false));assert(inventory[1234]==75)")
-    def test_same_world_shop_storage_does_not_drop_custom_items_with_cuttings(self):
+    def test_same_world_shop_storage_still_drops_custom_items_with_cuttings(self):
         l=load();l.execute(SETUP);l.execute("""
         cfg.shop_storage.world='PACK'
-        assert(api.store(false));assert(inventory[1234]==75 and inventory[8740]==0)
+        assert(api.store(false));assert(inventory[1234]==10 and inventory[8740]==0)
         """)
-    def test_missing_shop_storage_keeps_custom_items_out_of_cuttings(self):
+    def test_missing_shop_storage_still_drops_custom_items_with_cuttings(self):
         l=load();l.execute(SETUP);l.execute("""
         cfg.shop_storage=nil;inventory[8740]=0
-        api.store(false);assert(inventory[1234]==75)
-        for _,a in ipairs(actions)do
-         assert(not(a[1]=='drop'and a[2]==1234),'custom drop without shop storage')
-         assert(not(a[1]=='warp'and a[2]=='PACK'),'custom drops entered cutting storage')
-        end
+        assert(api.store(false));assert(inventory[1234]==10 and current==pack)
         """)
-    def test_crop_change_unloads_custom_items_in_shop_storage(self):
+    def test_crop_change_unloads_custom_items_with_cuttings(self):
         l=load();l.execute(SETUP);l.execute("""
         local get=getInfo;local crop='Bountiful Bamboo Background'
         local data={
@@ -101,9 +101,9 @@ class PackDropTests(unittest.TestCase):
         for _,a in ipairs(actions)do
          if a[1]=='warp'and a[2]=='PACK'then packVisits=packVisits+1 end
          if a[1]=='warp'and a[2]=='SHOP'then shopVisits=shopVisits+1 end
-         assert(not(a[1]=='drop'and a[2]==1234 and a[4]=='PACK'),'custom drop in cutting storage')
+         assert(not(a[1]=='drop'and a[2]==1234 and a[4]=='SHOP'),'custom drop in bought-pack storage')
         end
-        assert(packVisits==1 and shopVisits==1)
+        assert(packVisits==1 and shopVisits==0)
         """)
     def test_shop_pack_is_bought_and_dropped_in_shop_storage(self):
         l=load();l.execute(SETUP);l.execute("""

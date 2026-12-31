@@ -431,9 +431,16 @@ local function sendDrop(id,x,y,keep)
  bot:drop(id,amount)
  return true
 end
+local function purchasedShopItem(id)
+ local purchase=purchaseSettings()
+ if not purchase or purchase.key=="grow_spray"then return false end
+ for _,item in ipairs(purchaseItems(purchase))do if item==id then return true end end
+ return false
+end
 local function customPackKeep(id)
  local list=CONFIG.pack_drops
  if not list or list.enabled~=true or id==SEED or id==BLOCK or id==CUTTING or id==GROW_SPRAY or id==18 or id==32 or id==112 then return end
+ if purchasedShopItem(id)then return end
  for _,row in ipairs(list.items or{})do
   if row.item_id==id and row.enabled==true and type(row.keep)=="number"and row.keep%1==0 and row.keep>=0 and row.keep<=200 then return row.keep end
  end
@@ -444,18 +451,12 @@ local function shopStorage()
  if CONFIG.pack_storage and shop.world:upper()==tostring(CONFIG.pack_storage.world or ""):upper()then return end
  return shop
 end
-local function purchasedShopItem(id)
- local purchase=purchaseSettings()
- if not purchase or purchase.key=="grow_spray"then return false end
- for _,item in ipairs(purchaseItems(purchase))do if item==id then return true end end
- return false
-end
 local function dropItem(id,keep,custom)
  local customKeep;if custom==true then customKeep=customPackKeep(id)end
  local shop=shopStorage()
  assert((id==SEED and activeStorage==seedStorage)
   or((id==CUTTING or id==GROW_SPRAY)and activeStorage==CONFIG.pack_storage)
-  or(customKeep~=nil and shop and activeStorage==shop)
+  or(customKeep~=nil and activeStorage==CONFIG.pack_storage)
   or(custom=="shop" and shop and activeStorage==shop and purchasedShopItem(id)),"Unauthorized stored item")
  keep=math.max(keep or 0,customKeep or 0)
  while count(id)>keep or pendingDrop do
@@ -524,9 +525,8 @@ local function dropItem(id,keep,custom)
  end
 end
 local function dropCustomPackItems()
- -- Custom drops stay in shop storage, never in the cutting / Grow Spray world.
- local shop=shopStorage()
- if not shop or activeStorage~=shop or not present(shop.world:upper())then return end
+ -- Custom drops share the cutting / Grow Spray world. Bought store packs use shop storage.
+ if activeStorage~=CONFIG.pack_storage or not present(CONFIG.pack_storage.world:upper())then return end
  local list=CONFIG.pack_drops;if not list or list.enabled~=true then return end
  for _,row in ipairs(list.items or{})do
   local keep=customPackKeep(row.item_id)
@@ -691,7 +691,7 @@ local function toStore(destination,id,keep)
  log("Store item="..id.." carried="..count(id).." keep="..keep.." destination="..destination.world)
  dropItem(id,keep)
  if destination==CONFIG.pack_storage then
-  -- Cuttings world keeps Grow Spray only. Shop packs and custom drops use shop storage.
+  -- Cuttings world keeps Grow Spray and custom drops. Bought store packs use shop storage.
   if count(GROW_SPRAY)>0 then
    updateSprayPurchase()
    log("Grow Spray to pack storage: "..count(GROW_SPRAY))
@@ -703,11 +703,12 @@ local function toStore(destination,id,keep)
    log("Purchased Grow Spray to pack storage: "..count(GROW_SPRAY))
    dropItem(GROW_SPRAY,0)
   end
+  dropCustomPackItems()
  end
  if REMOTE then REMOTE:setPhase("storing");REMOTE:storage(destination.world)end
  return true
 end
-local function carryingShopItems()
+local function carryingCustomItems()
  local list=CONFIG.pack_drops
  if list and list.enabled==true then
   for _,row in ipairs(list.items or{})do
@@ -715,6 +716,9 @@ local function carryingShopItems()
    if keep~=nil and count(row.item_id)>keep then return true end
   end
  end
+ return false
+end
+local function carryingShopItems()
  local purchase=purchaseSettings()
  if purchase.key~="grow_spray"then
   for _,id in ipairs(purchaseItems(purchase))do
@@ -723,11 +727,38 @@ local function carryingShopItems()
  end
  return false
 end
+local function storeCuttingStorage()
+ if count(CUTTING)<=0 and not carryingCustomItems()then return false end
+ if count(CUTTING)>0 then
+  log("Root cuttings to pack storage: "..count(CUTTING))
+  return toStore(CONFIG.pack_storage,CUTTING,0)
+ end
+ if REMOTE then REMOTE:releaseRoot();REMOTE:setPhase("storing")end
+ activeStorage=CONFIG.pack_storage
+ cursor=storageCursors[CONFIG.pack_storage]
+ if not cursor then cursor={x=CONFIG.pack_storage.start_x,y=CONFIG.pack_storage.start_y};storageCursors[CONFIG.pack_storage]=cursor end
+ bot.auto_collect=false
+ enter(CONFIG.pack_storage.world,CONFIG.pack_storage.door)
+ if count(GROW_SPRAY)>0 then
+  updateSprayPurchase()
+  log("Grow Spray to pack storage: "..count(GROW_SPRAY))
+  dropItem(GROW_SPRAY,0)
+ end
+ if purchaseSettings().key=="grow_spray"then buyGrowSpray()end
+ if count(GROW_SPRAY)>0 then
+  updateSprayPurchase()
+  log("Purchased Grow Spray to pack storage: "..count(GROW_SPRAY))
+  dropItem(GROW_SPRAY,0)
+ end
+ dropCustomPackItems()
+ if REMOTE then REMOTE:setPhase("storing");REMOTE:storage(CONFIG.pack_storage.world)end
+ return true
+end
 local function storeShopPack()
  local shop=shopStorage()
  if not shop then
   if carryingShopItems() or purchaseSettings().key~="grow_spray"then
-   note("Shop storage missing or same as cuttings; shop packs and custom drops wait")
+   note("Shop storage missing or same as cuttings; bought store packs wait")
   end
   return false
  end
@@ -737,17 +768,15 @@ local function storeShopPack()
  if not cursor then cursor={x=shop.start_x,y=shop.start_y};storageCursors[shop]=cursor end
  bot.auto_collect=false
  enter(shop.world,shop.door)
- dropCustomPackItems()
  dropPurchasedPackItems()
  if purchaseSettings().key~="grow_spray"then buyGrowSpray()end
- dropCustomPackItems()
  dropPurchasedPackItems()
  if REMOTE then REMOTE:setPhase("storing");REMOTE:storage(shop.world)end
  return true
 end
 local function storeProfits(returnToWork)
  local seedTrip=count(SEED)>=CONFIG.seed_store_at
- local cuttingTrip=count(CUTTING)>=CONFIG.cutting_store_at or(seedTrip and count(CUTTING)>0)
+ local cuttingTrip=count(CUTTING)>=CONFIG.cutting_store_at or(seedTrip and count(CUTTING)>0) or carryingCustomItems()
  local shopTrip=carryingShopItems()
  if not seedTrip and not cuttingTrip and not shopTrip then return false end
  if seedTrip then
@@ -755,10 +784,7 @@ local function storeProfits(returnToWork)
   log("Seed profit: store "..(count(SEED)-keep).."; retain "..keep)
   toStore(seedStorage,SEED,keep)
  end
- if cuttingTrip then
-  log("Root cuttings to pack storage: "..count(CUTTING))
-  toStore(CONFIG.pack_storage,CUTTING,0)
- end
+ if cuttingTrip then storeCuttingStorage() end
  if carryingShopItems() or (purchaseSettings().enabled and purchaseSettings().key~="grow_spray" and (seedTrip or cuttingTrip or shopTrip)) then
   storeShopPack()
  end
@@ -1600,7 +1626,7 @@ local function nextFarm(outcome,skipUnavailable)
   nextConfig,nextIndex=REMOTE:nextVisit(CONFIG,currentFarmIndex)
   if #nextConfig.farms==0 then
    if count(SEED)>0 then toStore(seedStorage,SEED,0)end
-   if count(CUTTING)>0 then toStore(CONFIG.pack_storage,CUTTING,0)end
+   if count(CUTTING)>0 or carryingCustomItems()then storeCuttingStorage()end
    if carryingShopItems()then storeShopPack()end
    nextConfig,nextIndex=REMOTE:waitForVisit()
   end
@@ -1614,9 +1640,9 @@ local function nextFarm(outcome,skipUnavailable)
  local currentCrop=assert(info(BLOCK)).name
  if nextCrop~=currentCrop then
   -- Flush the outgoing crop before initialize changes item/storage IDs.
-  log("Changing crop: unload remaining seeds, root cuttings, shop packs and custom drops")
+  log("Changing crop: unload remaining seeds, root cuttings, custom drops and bought store packs")
   if count(SEED)>0 then toStore(seedStorage,SEED,0)end
-  if count(CUTTING)>0 then toStore(CONFIG.pack_storage,CUTTING,0)end
+  if count(CUTTING)>0 or carryingCustomItems()then storeCuttingStorage()end
   if carryingShopItems()then storeShopPack()end
  else
   storeProfits(false) -- same crop: store threshold profit, then go straight to next visit

@@ -40,6 +40,6 @@ test('rotation lua buys the configured pack key and drops purchased pack items',
  assert.match(lua,/bot:buy\(purchase\.key\)/);
  assert.match(lua,/dropPurchasedPackItems/);
  assert.match(lua,/CONFIG\.shop_storage/);
- assert.match(lua,/customKeep~=nil and shop and activeStorage==shop/);
+ assert.match(lua,/customKeep~=nil and activeStorage==CONFIG\.pack_storage/);
  assert.doesNotMatch(lua,/price=200; item=/);
 });

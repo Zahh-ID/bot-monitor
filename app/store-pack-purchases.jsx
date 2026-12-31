@@ -30,6 +30,6 @@ export default function StorePackPurchases({draft,editing,edit,onEdit}){
   <div className="view-toolbar store-pack-toolbar"><Field label="Find pack, key, price, or item" value={query} onChange={setQuery} placeholder="Clothes Pack, world_lock, 370…"/><Badge>{packs.length} / {STORE_PACKS.length} packs</Badge></div>
   <div className="store-pack-grid">{packs.map(pack=><button type="button" key={pack.key} className={'store-pack-card'+(pack.key===selected.key?' selected':'')} disabled={!editing} onClick={()=>choose(pack.key)} aria-pressed={pack.key===selected.key}><Sprite id={packSprite(pack)} size={36}/><span><b>{pack.name}</b><small>{fmt(pack.price)} gems</small><small>{pack.key}</small><small>{pack.items.length===1?catalogItemName(pack.items[0],names):pack.items.length+' items'}</small></span></button>)}</div>
   {!packs.length&&<Empty>No matching store packs.</Empty>}
-  <p className="annotation">Grow Spray is bought and stored with root cuttings. Every other store pack is bought and dropped in the separate shop-storage world, together with custom drops. Start and stop gem amounts rise to the pack price when a more expensive pack is selected.</p>
+  <p className="annotation">Grow Spray is bought and stored with root cuttings. Every other store pack is bought and dropped in pack storage. Custom drops stay with cuttings. Start and stop gem amounts rise to the pack price when a more expensive pack is selected.</p>
  </div></section>;
 }

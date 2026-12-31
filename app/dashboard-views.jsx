@@ -53,6 +53,7 @@ export function BotView({draft,data,editing,edit,onEdit,onCommand,busy}){
 export function StorageView({draft,data,editing,edit,onEdit}){
  const names=useItemCatalog();
  return <><StorageDestinations draft={draft} data={data} editing={editing} edit={edit} onEdit={onEdit} scope="normal"/>
+ <PackDropList draft={draft} editing={editing} edit={edit} onEdit={onEdit}/>
  <section className="panel"><div className="panel-head"><div><h2>Confirmed storage transfers</h2><p>Inventory receipts reported by the updated worker. These do not replace a full stock scan.</p></div></div><div className="health-list">{data.bots.flatMap(b=>b.recent_transfers||[]).sort((a,b)=>new Date(b.at)-new Date(a.at)).slice(0,10).map(t=><div key={t.id}><Sprite id={t.item_id}/><b>{t.kind==='drop'?'Stored':'Picked up'} {fmt(t.amount)} {catalogItemName(t.item_id,names)}</b><small>{t.world} · #{t.bot_index} {t.bot_name||''} · {time(t.at)}</small></div>)}</div>{!data.bots.some(b=>b.recent_transfers?.length)&&<Empty>No confirmed storage transfers reported yet.</Empty>}</section>
  </>;
 }
@@ -60,7 +61,6 @@ export function StorageView({draft,data,editing,edit,onEdit}){
 export function PackStorageView({draft,data,editing,edit,onEdit}){
  return <><StorageDestinations draft={draft} data={data} editing={editing} edit={edit} onEdit={onEdit} scope="pack"/>
  <StorePackPurchases draft={draft} editing={editing} edit={edit} onEdit={onEdit}/>
- <PackDropList draft={draft} editing={editing} edit={edit} onEdit={onEdit}/>
  </>;
 }
 
