@@ -52,9 +52,15 @@ export function BotView({draft,data,editing,edit,onEdit,onCommand,busy}){
 
 export function StorageView({draft,data,editing,edit,onEdit}){
  const names=useItemCatalog();
- return <><StorageDestinations draft={draft} data={data} editing={editing} edit={edit} onEdit={onEdit}/>
- <PackDropList draft={draft} editing={editing} edit={edit} onEdit={onEdit}/>
+ return <><StorageDestinations draft={draft} data={data} editing={editing} edit={edit} onEdit={onEdit} scope="normal"/>
  <section className="panel"><div className="panel-head"><div><h2>Confirmed storage transfers</h2><p>Inventory receipts reported by the updated worker. These do not replace a full stock scan.</p></div></div><div className="health-list">{data.bots.flatMap(b=>b.recent_transfers||[]).sort((a,b)=>new Date(b.at)-new Date(a.at)).slice(0,10).map(t=><div key={t.id}><Sprite id={t.item_id}/><b>{t.kind==='drop'?'Stored':'Picked up'} {fmt(t.amount)} {catalogItemName(t.item_id,names)}</b><small>{t.world} · #{t.bot_index} {t.bot_name||''} · {time(t.at)}</small></div>)}</div>{!data.bots.some(b=>b.recent_transfers?.length)&&<Empty>No confirmed storage transfers reported yet.</Empty>}</section>
+ </>;
+}
+
+export function PackStorageView({draft,data,editing,edit,onEdit}){
+ return <><StorageDestinations draft={draft} data={data} editing={editing} edit={edit} onEdit={onEdit} scope="pack"/>
+ <StorePackPurchases draft={draft} editing={editing} edit={edit} onEdit={onEdit}/>
+ <PackDropList draft={draft} editing={editing} edit={edit} onEdit={onEdit}/>
  </>;
 }
 
@@ -65,4 +71,4 @@ const settingGroups=[
  ['Root safety','roots',[['Maximum root punches','max_hits'],['Root update wait (ms)','hit_sync_ms']],[['Harvest mature roots','enabled']]],
  ['API polling','polling',[['Command polling (ms)','commands_ms'],['Heartbeat (ms)','heartbeat_ms']],[]]
 ];
-export function SettingsView({draft,editing,edit,onEdit}){return <><section className="panel padded"><div className="card-title"><h2>Rotation settings</h2>{!editing&&<Button onClick={onEdit}>Edit settings</Button>}</div><p className="muted">Normal editing uses the forms below. Advanced JSON remains optional.</p></section><StorePackPurchases draft={draft} editing={editing} edit={edit} onEdit={onEdit}/><div className="settings-grid">{settingGroups.map(([title,g,fields,toggles])=><section className="panel" key={title}><div className="panel-head"><h2>{title}</h2><Sprite id={g==='roots'?8626:g==='pnb'?8772:32}/></div><div className="form-grid">{fields.map(([label,k])=><Field key={k} label={label} type="number" disabled={!editing} value={g?draft.settings[g]?.[k]:draft.settings[k]} onChange={v=>edit(d=>{if(g)d.settings[g][k]=v;else d.settings[k]=v})}/>)}{toggles.map(([label,k])=><Toggle key={k} disabled={!editing} label={label} checked={g?draft.settings[g][k]:draft.settings[k]} onChange={v=>edit(d=>{if(g)d.settings[g][k]=v;else d.settings[k]=v})}/>)}</div></section>)}</div><details className="panel padded"><summary>Advanced configuration JSON</summary><JsonEditor label="Configuration draft" disabled={!editing} value={draft} onApply={v=>edit(d=>Object.assign(d,v))}/></details></>}
+export function SettingsView({draft,editing,edit,onEdit}){return <><section className="panel padded"><div className="card-title"><h2>Rotation settings</h2>{!editing&&<Button onClick={onEdit}>Edit settings</Button>}</div><p className="muted">Normal editing uses the forms below. Advanced JSON remains optional.</p></section><div className="settings-grid">{settingGroups.map(([title,g,fields,toggles])=><section className="panel" key={title}><div className="panel-head"><h2>{title}</h2><Sprite id={g==='roots'?8626:g==='pnb'?8772:32}/></div><div className="form-grid">{fields.map(([label,k])=><Field key={k} label={label} type="number" disabled={!editing} value={g?draft.settings[g]?.[k]:draft.settings[k]} onChange={v=>edit(d=>{if(g)d.settings[g][k]=v;else d.settings[k]=v})}/>)}{toggles.map(([label,k])=><Toggle key={k} disabled={!editing} label={label} checked={g?draft.settings[g][k]:draft.settings[k]} onChange={v=>edit(d=>{if(g)d.settings[g][k]=v;else d.settings[k]=v})}/>)}</div></section>)}</div><details className="panel padded"><summary>Advanced configuration JSON</summary><JsonEditor label="Configuration draft" disabled={!editing} value={draft} onApply={v=>edit(d=>Object.assign(d,v))}/></details></>}

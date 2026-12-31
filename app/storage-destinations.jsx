@@ -24,18 +24,20 @@ function DroppedItems({items,onMore}){
  return <div className="storage-stock"><div className="stock-items">{items.slice(0,PREVIEW_ITEMS).map(([id,n])=><Item key={id} id={id} count={n}/>)}</div>{items.length>PREVIEW_ITEMS&&<Button className="storage-more" onClick={onMore}>Show more · {items.length-PREVIEW_ITEMS} more</Button>}</div>;
 }
 
-export default function StorageDestinations({draft,data,editing,edit,onEdit}){
+export default function StorageDestinations({draft,data,editing,edit,onEdit,scope='normal'}){
  const names=useItemCatalog();
  const[query,setQuery]=useState(''),[detail,setDetail]=useState(null),[confirm,setConfirm]=useState(null),[error,setError]=useState('');
- const rows=storageRows(draft),choices=availableStorageChoices(draft),observations=observationMap(data);
- const listed=[...rows.filter(row=>row.purpose==='pack'),...rows.filter(row=>row.purpose==='shop'),...rows.filter(row=>row.purpose!=='pack'&&row.purpose!=='shop')];
- const extras=(data.storage||[]).filter(row=>!rows.some(dest=>worldKey(dest.destination.world)===worldKey(row._id)));
+ const packScope=scope==='pack';
+ const inScope=purpose=>packScope?purpose==='shop':purpose!=='shop';
+ const rows=storageRows(draft).filter(row=>inScope(row.purpose)),choices=availableStorageChoices(draft).filter(choice=>inScope(choice.purpose)),observations=observationMap(data);
+ const listed=packScope?rows:[...rows.filter(row=>row.purpose==='pack'),...rows.filter(row=>row.purpose!=='pack')];
+ const extras=packScope?[]:(data.storage||[]).filter(row=>!storageRows(draft).some(dest=>worldKey(dest.destination.world)===worldKey(row._id)));
  const visible=listed.filter(row=>matchesQuery(query,row.destination.world,row.label+' '+row.kind,stockItems(observations[worldKey(row.destination.world)]),names));
  const visibleExtras=extras.filter(row=>matchesQuery(query,row._id,'Observed storage',stockItems(row),names));
  const patch=(row,destination,extra={})=>{try{edit(d=>updateStorageRow(d,row.key,destination,{purpose:extra.purpose??row.purpose,enabled:extra.enabled??row.enabled}));setError('')}catch(e){setError(e.message)}};
  const beginAdd=()=>{try{edit(d=>updateStorageRow(d,crypto.randomUUID(),storage('',21,''),{add:true,purpose:choices[0].purpose,enabled:true}));setError('')}catch(e){setError(e.message)}};
  const move=(key,to)=>edit(d=>moveStorageRow(d,key,to));
- return <section className="panel"><div className="panel-head"><div><h2>Storage worlds</h2><p>{rows.length} configured worlds. Dropped items and world settings stay on the same preview.</p></div><div className="button-row">{editing?<Button className="primary" disabled={rows.length>=200} onClick={beginAdd}>Add storage</Button>:<Button onClick={onEdit}>Edit storage</Button>}</div></div>
+ return <section className="panel"><div className="panel-head"><div><h2>{packScope?'Pack storage worlds':'Storage worlds'}</h2><p>{packScope?rows.length+' shop-pack and custom-drop worlds. These stay separate from cuttings and seeds.':rows.length+' cutting and seed worlds. Dropped items and world settings stay on the same preview.'}</p></div><div className="button-row">{editing?<Button className="primary" disabled={storageRows(draft).length>=200||!choices.length} onClick={beginAdd}>{packScope?'Add pack storage':'Add storage'}</Button>:<Button onClick={onEdit}>{packScope?'Edit pack storage':'Edit storage'}</Button>}</div></div>
  <div className="view-toolbar"><Field label="Find storage world or item" value={query} onChange={setQuery}/><Badge>{editing?'Edit mode':'Read-only'}</Badge></div>
  {error&&<p className="error storage-list-note">{error}</p>}
  <div className="storage-visit-list">{visible.map(row=>{
@@ -62,8 +64,8 @@ export default function StorageDestinations({draft,data,editing,edit,onEdit}){
   return <article className="storage-world-card" key={'observed-'+observation._id}><div className="storage-world-head"><div className="storage-order"><b>—</b></div><Sprite id={Number(items[0]?.[0])||8772} size={36}/><div className="storage-visit-main"><b>{observation._id}</b><p>Observed storage</p><small>This world is not on the configured storage list.</small></div><div className="storage-visit-meta"><Badge>Observed</Badge></div></div><ObservationMeta observation={observation} now={data.server_time}/><DroppedItems items={items} onMore={()=>setDetail({world:observation._id,label:'Observed storage',sprite:Number(items[0]?.[0])||8772,items,observation})}/></article>;
  })}
  </div>
- {!visible.length&&!visibleExtras.length&&<Empty>{rows.length||extras.length?'No matching storage worlds.':'No storage worlds configured. Add a destination to the draft.'}</Empty>}
- <p className="annotation storage-list-note">Dropped items are the last observed stock for that world, not a live inventory guarantee. Multiple worlds may share a purpose. Reorder or use “Use first” to switch the active world. Running bots apply valid published settings at a safe transition.</p>
+ {!visible.length&&!visibleExtras.length&&<Empty>{rows.length||extras.length?'No matching storage worlds.':packScope?'No pack storage worlds configured. Add a shop-pack destination to the draft.':'No cutting or seed storage worlds configured. Add a destination to the draft.'}</Empty>}
+ <p className="annotation storage-list-note">{packScope?'Shop packs and custom drops use these worlds. They must stay different from root-cutting storage. Only Grow Spray can share the cutting world.':'Root cuttings, Grow Spray and crop seeds use these worlds. Shop packs and custom drops are on Pack storage.'} Dropped items are the last observed stock for that world, not a live inventory guarantee. Multiple worlds may share a purpose. Reorder or use “Use first” to switch the active world. Running bots apply valid published settings at a safe transition.</p>
  {detail&&<Modal title={detail.world+' · dropped items'} onClose={()=>setDetail(null)} wide><div className="storage-detail-head"><Sprite id={detail.sprite} size={40}/><div><b>{detail.world}</b><p>{detail.label}</p></div><Badge>{detail.items.length} items</Badge></div><ObservationMeta observation={detail.observation} now={data.server_time}/><div className="stock-items storage-detail-items">{detail.items.map(([id,n])=><Item key={id} id={id} count={n}/>)}</div></Modal>}
  </section>;
 }
