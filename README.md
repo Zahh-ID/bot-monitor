@@ -268,3 +268,7 @@ Storage occupancy reads native dropped-object lists, including userdata collecti
 ### Storage scan CPU (runner 2026-12-31.3)
 
 A storage drop scan loads the world map once, then checks each tile from that snapshot. It does not walk every world tile again for every storage slot. Pending drop checks also wait for the drop interval before rescanning occupancy.
+
+### Drop confirm uses inventory findItem (runner 2026-12-31.5)
+
+A storage drop is confirmed only when inventory `findItem` shows the carried count went down. Floating objects still decide whether a tile has room. Extra items appearing on that tile no longer count as this bot's drop receipt. If objects arrive before inventory updates, the runner waits for `findItem` instead of confirming or sending the same drop again.

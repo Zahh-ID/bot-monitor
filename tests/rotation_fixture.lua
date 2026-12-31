@@ -37,6 +37,7 @@ function bot:getLog()return{append=function(_,s)logs[#logs+1]=s end}end
 function bot:getInterval()return .001 end
 function bot:getInventory()return{
  getItemCount=function(_,id)return inventory[id]or 0 end,
+ findItem=function(_,id)return inventory[id]or 0 end,
  canCollect=function(_,id)return(inventory[id]or 0)<200 end}end
 function addEvent(k,f)hooks[k]=f end
 function removeEvent(k)hooks[k]=nil end

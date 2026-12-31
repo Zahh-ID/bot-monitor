@@ -751,6 +751,27 @@ class ManagedRotationTests(unittest.TestCase):
         assert(api.store(false))
         assert(unloaded and inventory[8623]==80)
         """)
+    def test_foreign_tile_objects_do_not_confirm_a_drop_without_finditem(self):
+        l=load();l.execute("""
+        inventory={[8623]=180};actions={};logs={}
+        local drop=bot.drop;local seen=0
+        function bot:drop(id,n)
+         if current==storage then
+          seen=seen+1
+          actions[#actions+1]={'drop',id,n,current.name}
+          object(storage,id,n,self.x+1,self.y)
+          if seen>=4 then return drop(self,id,n) end
+          return
+         end
+         return drop(self,id,n)
+        end
+        assert(api.store(false))
+        assert(inventory[8623]==80)
+        for _,line in ipairs(logs)do
+         assert(not(tostring(line):find('Drop confirmed',1,true) and tostring(line):find('carried=180',1,true)),
+          'foreign tile objects confirmed a drop while findItem stayed 180')
+        end
+        """)
     def test_unconfirmed_storage_drop_moves_to_the_next_tile(self):
         l=load();l.execute("""
         inventory={[8623]=180};actions={}

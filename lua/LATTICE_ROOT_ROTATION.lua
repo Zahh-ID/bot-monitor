@@ -88,7 +88,11 @@ local function name()
  end)
  return ok and n or ""
 end
-local function count(id)return bot:getInventory():getItemCount(id)end
+local function count(id)
+ local inv=bot:getInventory()
+ if inv.findItem then return inv:findItem(id)end
+ return inv:getItemCount(id)
+end
 if REMOTE then REMOTE.provider=function()
  local function n(id)if not id then return nil end;local ok,v=pcall(count,id);if ok then return v end end
  return{farm=FARM,seeds=n(SEED),blocks=n(BLOCK),cuttings=n(CUTTING),spray=n(GROW_SPRAY),message=REMOTE.message}
@@ -443,9 +447,9 @@ local function dropItem(id,keep,custom)
   enter(activeStorage.world,activeStorage.door);bot.auto_collect=false
   if pendingDrop then
    local p=pendingDrop
-   local tileNow=tileItemCount(p.x,p.y,p.id)
-   local dropped=count(p.id)<p.before or(type(tileNow)=="number"and type(p.tileBefore)=="number"and tileNow>p.tileBefore)
-   if dropped then
+   -- Confirm only from inventory findItem. Floating stacks still gate tile room,
+   -- but another bot's drop on the same tile must not count as this receipt.
+   if count(p.id)<p.before then
     if type(REMOTE.storageReceipt)=="function"then REMOTE:storageReceipt(name(),p.id,math.max(0,p.before-count(p.id)),"drop")end
     clearHealth(name(),"storage_blocked")
     log("Drop confirmed: item="..p.id.." carried="..count(p.id))
@@ -453,9 +457,13 @@ local function dropItem(id,keep,custom)
    elseif elapsed-p.sent<math.max(500,native("drop"))then
     pause(100)
    else
+    local tileNow=tileItemCount(p.x,p.y,p.id)
     local room=capacity(p.x,p.y)
     if room==nil then pause(500)
     elseif room<=0 then pendingDrop=nil;advance()
+    elseif type(tileNow)=="number"and type(p.tileBefore)=="number"and tileNow>p.tileBefore
+     and elapsed-p.sent<math.max(1500,native("drop")*3)then
+     pause(100) -- objects arrived first; keep waiting for findItem
     elseif(p.tries or 1)>=3 then
      log("Drop unconfirmed: item="..p.id.." carried="..count(p.id).." target="..p.x..","..p.y.."; next tile")
      pendingDrop=nil;advance()
