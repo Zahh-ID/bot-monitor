@@ -6,9 +6,10 @@ const find=(c,purpose)=>storageRows(c).find(r=>r.purpose===purpose);
 
 test('legacy destinations render as configured rows without mutating configuration',()=>{
  const c=defaults(),before=structuredClone(c),rows=storageRows(c);
- assert.equal(rows.length,Object.keys(c.settings.seed_storages).length+1);assert.deepEqual(c,before);
+ assert.equal(rows.length,Object.keys(c.settings.seed_storages).length+2);assert.deepEqual(c,before);
  assert(!rows.some(r=>r.purpose==='seed:8701'));
  assert(availableStorageChoices(c).some(r=>r.purpose==='pack'),'same purpose must allow more worlds');
+ assert(availableStorageChoices(c).some(r=>r.purpose==='shop'),'shop storage is a separate purpose');
  assert(rows.every(r=>r.active));
 });
 test('several worlds share a purpose; enabled priority determines active legacy routing',()=>{
@@ -38,11 +39,15 @@ test('last required destination deletion stays in draft and blocks publishing un
  assert(storageRowDependents(c,white.key).length>0);deleteStorageRow(c,white.key);
  assert.throws(()=>validateConfig(c),/Seed storage missing/);assert(draftWarnings(c).some(s=>s.includes('White Doll')));
  updateStorageRow(c,'white-replacement',base.settings.seed_storages[8695],{add:true,purpose:'seed:8695'});
- deleteStorageRow(c,find(c,'pack').key);assert(draftWarnings(c).some(s=>s.includes('pack-storage')));assert.throws(()=>validateConfig(c));
+ deleteStorageRow(c,find(c,'pack').key);assert(draftWarnings(c).some(s=>s.includes('root-cutting')));assert.throws(()=>validateConfig(c));
  assert(configDiff(base,c).some(s=>s.includes('destination list or priority')));
  const state=reconcileState({live:{server_time:1},draft:c,base:{revision:1},editing:true},{server_time:2,revision:2,config:base});
  assert.equal(state.draft,c);assert.equal(state.draft.settings.pack_storage,undefined);
  updateStorageRow(c,'pack-replacement',base.settings.pack_storage,{add:true,purpose:'pack'});assert.doesNotThrow(()=>validateConfig(c));
+});
+test('shop pack storage cannot share the root-cutting world',()=>{
+ const c=defaults();assert.notEqual(c.settings.pack_storage.world,c.settings.shop_storage.world);
+ assert.throws(()=>updateStorageRow(c,storageRows(c).find(r=>r.purpose==='shop').key,{...c.settings.pack_storage}),/different world/);
 });
 test('server derives routing from priority and retains per-bot overrides',()=>{
  const c=defaults();updateStorageRow(c,'pack-backup',{...c.settings.pack_storage,world:'PACKTWO'},{add:true,purpose:'pack'});moveStorageRow(c,'pack-backup',0);

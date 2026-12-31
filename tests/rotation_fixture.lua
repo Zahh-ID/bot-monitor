@@ -148,7 +148,7 @@ function getInfo(id)
  if type(id)=='string'then for _,v in pairs(infoMap)do if v.name==id then return v end end end
  return infoMap[id]or oldInfo(id)
 end
-farm=makeWorld('FARM');pack=makeWorld('PACK');homeWorld=makeWorld('HOME')
+farm=makeWorld('FARM');pack=makeWorld('PACK');shop=makeWorld('SHOP');shop:getTile(6,3).fg=6;homeWorld=makeWorld('HOME')
 function bot:say(text)
  assert(self.status==1 and text=='/home')
  actions[#actions+1]={'say',text,clock};current=homeWorld;self.x=6;self.y=3

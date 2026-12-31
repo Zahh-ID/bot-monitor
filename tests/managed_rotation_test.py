@@ -11,6 +11,7 @@ def load(extra=''):
     cfg={farms={'FARM|COKZAHH|8623'},farm_door='COKZAHH',start_index=1,
      seed_storage={world='STORE',door='COKZAHH',start_x=1,end_x=98,start_y=4,min_y=1},
      seed_storages={},pack_storage={world='PACK',door='COKZAHH',start_x=1,end_x=98,start_y=4,min_y=1},
+     shop_storage={world='SHOP',door='COKZAHH',start_x=1,end_x=98,start_y=4,min_y=1},
      seed_store_at=180,seed_store_batch=100,seed_reserve=80,cutting_store_at=200,collect_range=10,
      purchases={enabled=false},roots={enabled=true,max_hits=4,hit_sync_ms=150}}
     remote={tileReservations=true,healthy=true,allow=true,authorized=false,begin=0,remoteConfig={settings={roots={enabled=true}}}}

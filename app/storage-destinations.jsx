@@ -28,7 +28,7 @@ export default function StorageDestinations({draft,data,editing,edit,onEdit}){
  const names=useItemCatalog();
  const[query,setQuery]=useState(''),[detail,setDetail]=useState(null),[confirm,setConfirm]=useState(null),[error,setError]=useState('');
  const rows=storageRows(draft),choices=availableStorageChoices(draft),observations=observationMap(data);
- const listed=[...rows.filter(row=>row.purpose==='pack'),...rows.filter(row=>row.purpose!=='pack')];
+ const listed=[...rows.filter(row=>row.purpose==='pack'),...rows.filter(row=>row.purpose==='shop'),...rows.filter(row=>row.purpose!=='pack'&&row.purpose!=='shop')];
  const extras=(data.storage||[]).filter(row=>!rows.some(dest=>worldKey(dest.destination.world)===worldKey(row._id)));
  const visible=listed.filter(row=>matchesQuery(query,row.destination.world,row.label+' '+row.kind,stockItems(observations[worldKey(row.destination.world)]),names));
  const visibleExtras=extras.filter(row=>matchesQuery(query,row._id,'Observed storage',stockItems(row),names));
@@ -39,7 +39,7 @@ export default function StorageDestinations({draft,data,editing,edit,onEdit}){
  <div className="view-toolbar"><Field label="Find storage world or item" value={query} onChange={setQuery}/><Badge>{editing?'Edit mode':'Read-only'}</Badge></div>
  {error&&<p className="error storage-list-note">{error}</p>}
  <div className="storage-visit-list">{visible.map(row=>{
-  const index=listed.findIndex(r=>r.key===row.key),prev=listed[index-1],next=listed[index+1],sameGroup=other=>other&&(other.purpose==='pack')===(row.purpose==='pack'),observation=observations[worldKey(row.destination.world)],items=stockItems(observation);
+  const index=listed.findIndex(r=>r.key===row.key),prev=listed[index-1],next=listed[index+1],group=purpose=>purpose==='pack'||purpose==='shop'?purpose:'seed',sameGroup=other=>other&&group(other.purpose)===group(row.purpose),observation=observations[worldKey(row.destination.world)],items=stockItems(observation);
   return <article className={'storage-world-card'+(observation&&new Date(observation.contested_until).getTime()>data.server_time?' issue-amber':'')} key={row.key}>
    <div className="storage-world-head">
     <div className="storage-order"><b>{String(index+1).padStart(2,'0')}</b>{editing&&<><Button disabled={!sameGroup(prev)} onClick={()=>move(row.key,rows.findIndex(r=>r.key===prev.key))} aria-label={'Move '+(row.destination.world||'new storage')+' up'}>Up</Button><Button disabled={!sameGroup(next)} onClick={()=>move(row.key,rows.findIndex(r=>r.key===next.key))} aria-label={'Move '+(row.destination.world||'new storage')+' down'}>Down</Button></>}</div>
