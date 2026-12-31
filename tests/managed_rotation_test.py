@@ -751,6 +751,25 @@ class ManagedRotationTests(unittest.TestCase):
         assert(api.store(false))
         assert(unloaded and inventory[8623]==80)
         """)
+    def test_unconfirmed_storage_drop_moves_to_the_next_tile(self):
+        l=load();l.execute("""
+        inventory={[8623]=180};actions={}
+        local drop=bot.drop;local first=true;local same=0
+        function bot:drop(id,n)
+         if current==storage and first then
+          first=false;same=same+1
+          actions[#actions+1]={'drop',id,n,current.name}
+          return
+         end
+         if current==storage and first==false and inventory[8623]==180 then same=same+1 end
+         return drop(self,id,n)
+        end
+        assert(api.store(false))
+        assert(inventory[8623]==80 and same<=3)
+        local targets={}
+        for _,a in ipairs(actions)do if a[1]=='drop'then targets[#targets+1]=a end end
+        assert(#targets>=2,'unconfirmed drop never moved to another tile')
+        """)
     def test_tree_no_longer_ready_after_path_lookup_is_not_visited(self):
         l=load();l.execute("""
         actions={};order={};local path=bot.getPath

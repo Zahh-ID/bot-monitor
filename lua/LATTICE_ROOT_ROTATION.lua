@@ -336,15 +336,47 @@ local function objectTile(o)
  local x=o.x/32
  return x%1>0.5 and math.ceil(x)or math.floor(x),math.floor(o.y/32)
 end
+local function nativeEntries(raw)
+ local out={}
+ local kind=type(raw)
+ if kind~="table"and kind~="userdata"then return nil end
+ local iterable,iterator,state,first=pcall(pairs,raw)
+ if iterable then
+  for _,value in iterator,state,first do out[#out+1]=value end
+  if #out>0 then return out end
+ end
+ local ok,n=pcall(function()return #raw end)
+ if not ok or type(n)~="number"then return iterable and out or nil end
+ local ok0,v=pcall(function()return raw[0]end)
+ local base=ok0 and v~=nil and 0 or 1
+ for i=base,base+n-1 do
+  local good,value=pcall(function()return raw[i]end)
+  if good and value~=nil then out[#out+1]=value end
+ end
+ return out
+end
+local function storageObjects()
+ local ok,objects=pcall(function()return bot:getWorld():getObjects()end)
+ if not ok or objects==nil then return nil end
+ return nativeEntries(objects)
+end
+local function tileItemCount(x,y,id)
+ local objects=storageObjects();if not objects then return nil end
+ local total=0
+ for _,o in ipairs(objects)do
+  if o and o.id==id and type(o.x)=="number"and type(o.y)=="number"then
+   local ox,oy=objectTile(o)
+   if ox==x and oy==y then total=total+(o.count or 1)end
+  end
+ end
+ return total
+end
 local function occupancy()
  local world=activeStorage and activeStorage.world and activeStorage.world:upper()
  if not world or not present(world)or not loaded(world)then return nil end
- local ok,objects=pcall(function()return bot:getWorld():getObjects()end)
- if not ok or objects==nil then return nil end
- local listed,iterator,state,first=pcall(pairs,objects)
- if not listed then return nil end
+ local objects=storageObjects();if not objects then return nil end
  local cells={}
- for _,o in iterator,state,first do
+ for _,o in ipairs(objects)do
   if o and type(o.x)=="number"and type(o.y)=="number"then
    local x,y=objectTile(o);local k=x..":"..y
    local cell=cells[k]or{total=0,stacks=0};cells[k]=cell
@@ -387,7 +419,8 @@ local function sendDrop(id,x,y,keep)
  if not room or room<=0 then return false end
  local before=count(id);local amount=math.min(before-keep,room)
  if amount<=0 then return false end
- pendingDrop={id=id,x=x,y=y,before=before,keep=keep,sent=elapsed}
+ local tries=(pendingDrop and pendingDrop.id==id and pendingDrop.x==x and pendingDrop.y==y)and((pendingDrop.tries or 1)+1)or 1
+ pendingDrop={id=id,x=x,y=y,before=before,keep=keep,sent=elapsed,tries=tries,tileBefore=tileItemCount(x,y,id) or 0}
  log("Drop request: item="..id.." amount="..amount.." world="..name().." target="..x..","..y.." bot="..bot.x..","..bot.y)
  bot:drop(id,amount)
  return true
@@ -409,16 +442,22 @@ local function dropItem(id,keep,custom)
   enter(activeStorage.world,activeStorage.door);bot.auto_collect=false
   if pendingDrop then
    local p=pendingDrop
-   if count(p.id)<p.before then
-    if type(REMOTE.storageReceipt)=="function"then REMOTE:storageReceipt(name(),p.id,p.before-count(p.id),"drop")end
+   local tileNow=tileItemCount(p.x,p.y,p.id)
+   local dropped=count(p.id)<p.before or(type(tileNow)=="number"and type(p.tileBefore)=="number"and tileNow>p.tileBefore)
+   if dropped then
+    if type(REMOTE.storageReceipt)=="function"then REMOTE:storageReceipt(name(),p.id,math.max(0,p.before-count(p.id)),"drop")end
     clearHealth(name(),"storage_blocked")
     log("Drop confirmed: item="..p.id.." carried="..count(p.id))
     pendingDrop=nil
    else
     local room=capacity(p.x,p.y)
-    if room and room<=0 then pendingDrop=nil;advance()
+    if room==nil then pause(500)
+    elseif room<=0 then pendingDrop=nil;advance()
     elseif elapsed-p.sent>=math.max(500,native("drop"))then
-     if walk(p.x-1,p.y)then
+     if(p.tries or 1)>=3 then
+      log("Drop unconfirmed: item="..p.id.." carried="..count(p.id).." target="..p.x..","..p.y.."; next tile")
+      pendingDrop=nil;advance()
+     elseif walk(p.x-1,p.y)then
       if count(p.id)<p.before then pendingDrop=nil
       else sendDrop(p.id,p.x,p.y,p.keep)end
      elseif count(p.id)>=p.before then

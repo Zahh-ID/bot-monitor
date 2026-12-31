@@ -260,3 +260,7 @@ Every farm claim prefers unlocked Flowering Garland farms first, then Corpse Flo
 ### Cure EXIT warp and storage scan wait (runner 2026-12-31.1)
 
 If the BPJS cure route starts or lands on EXIT, the runner waits for the hop to settle and then warps to BPJS instead of waiting on EXIT forever. Empty path lookups after a warp are retried before the route restarts. Storage occupancy scans wait for a loaded storage world instead of aborting the runner.
+
+### Storage drop retry limit (runner 2026-12-31.2)
+
+Storage occupancy reads native dropped-object lists, including userdata collections. A drop is confirmed by a carried-count decrease or by more of that item appearing on the target tile. If the same tile stays unconfirmed after three requests, the runner moves to the next storage tile instead of repeating that drop.
