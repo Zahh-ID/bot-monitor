@@ -59,11 +59,22 @@ test('higher crops stay gated and do not inherit the lattice fallback rule', () 
   assert.deepEqual(farmsForBotLevel(farms, 9, reports, 1000).farms.map(f => f.id), ['garland', 'lattice', 'doll', 'monk']);
   assert.deepEqual(farmsForBotLevel(farms, 9, reports, 1000).farmGroups.map(group => group.map(f => f.id)), [['garland'], ['lattice', 'doll', 'monk']]);
   assert.deepEqual(farmsForBotLevel(farms, 11, reports, 1000).farms.map(f => f.id), ['garland', 'corpse', 'lattice', 'doll', 'monk']);
-  assert.deepEqual(farmsForBotLevel(farms, 11, reports, 1000).farmGroups.map(group => group.map(f => f.id)), [['garland', 'corpse'], ['lattice', 'doll', 'monk']]);
+  assert.deepEqual(farmsForBotLevel(farms, 11, reports, 1000).farmGroups.map(group => group.map(f => f.id)), [['garland'], ['corpse'], ['lattice', 'doll', 'monk']]);
 });
 
-test('unknown bot level still prefers corpse and garland without dropping other farms', () => {
+test('unknown bot level still prefers garland then corpse without dropping other farms', () => {
   const routed = farmsForBotLevel(farms, undefined);
   assert.deepEqual(routed.farms.map(f => f.id), ['garland', 'corpse', 'lattice', 'doll', 'monk']);
-  assert.deepEqual(routed.farmGroups.map(group => group.map(f => f.id)), [['garland', 'corpse'], ['lattice', 'doll', 'monk']]);
+  assert.deepEqual(routed.farmGroups.map(group => group.map(f => f.id)), [['garland'], ['corpse'], ['lattice', 'doll', 'monk']]);
+});
+
+test('corpse listed first still yields to garland', () => {
+  const reversed = [
+    {id: 'corpse', world: 'COR1', item_id: 8706},
+    {id: 'lattice', world: 'LAT1', item_id: 8622},
+    {id: 'garland', world: 'GAR1', item_id: 8634}
+  ];
+  const routed = farmsForBotLevel(reversed, undefined);
+  assert.deepEqual(routed.farms.map(f => f.id), ['garland', 'corpse', 'lattice']);
+  assert.deepEqual(routed.farmGroups.map(group => group.map(f => f.id)), [['garland'], ['corpse'], ['lattice']]);
 });

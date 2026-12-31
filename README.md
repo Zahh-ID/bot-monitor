@@ -255,4 +255,8 @@ A bot below level 16 never starts the BPJS cure route, even with Gem Cuts or Tor
 
 Workers report `bot.level`. Flowering Lattice unlocks at bot level 4, White Doll's Eyes at 6, Monkshood at 8, Flowering Garland at 9, and Corpse Flower at 11. Above bot level 6, Lattice is skipped unless every White Doll farm is not ready. At bot level 6, ready or unscanned White Doll farms are preferred, then Lattice. The switch happens at the next farm claim or visit transition after the bot reports the new level.
 
-Every farm claim prefers unlocked Corpse Flower and Flowering Garland farms first, in the saved farm-list order. Other unlocked crops are used only when none of those priority farms is unscanned or at least 10 percent ready with a free slot.
+Every farm claim prefers unlocked Flowering Garland farms first, then Corpse Flower. Other unlocked crops are used only when none of those priority farms is unscanned or at least 10 percent ready with a free slot.
+
+### Cure EXIT warp and storage scan wait (runner 2026-12-31.1)
+
+If the BPJS cure route starts or lands on EXIT, the runner waits for the hop to settle and then warps to BPJS instead of waiting on EXIT forever. Empty path lookups after a warp are retried before the route restarts. Storage occupancy scans wait for a loaded storage world instead of aborting the runner.

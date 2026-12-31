@@ -106,34 +106,15 @@ local function access(x,y)
  local value=bot:getWorld():hasAccess(x,y)
  return value==true or value==1 or value==2
 end
-local hopEpoch=0
 local function waitOnline()
  if not online()then REMOTE:releaseWork()end
  local reconnected=false
- local function hold()
+ while not online()do
   if REMOTE then REMOTE:setPhase("connecting");REMOTE:checkpoint()end
   reconnected=true;bot.auto_collect=false;synced=nil
   note("Waiting for native reconnect");pause(1000)
  end
- while not online()do hold()end
- local epoch=REMOTE and REMOTE.offlineEpoch or 0
- if reconnected or epoch~=hopEpoch then
-  -- Login and warp each hop changing_subserver several times. The first
-  -- online tick is not settled; wait until online holds before warp/claim.
-  warpAt=elapsed
-  local stableAt=elapsed
-  while true do
-   if not online()then
-    while not online()do hold()end
-    warpAt=elapsed;stableAt=elapsed
-   elseif elapsed-stableAt>=2000 then
-    break
-   else
-    pause(100)
-   end
-  end
-  hopEpoch=REMOTE and REMOTE.offlineEpoch or epoch
- end
+ if reconnected then warpAt=elapsed end -- let native login/world initialization settle before another warp
 end
 local function loaded(n)
  -- Native world/tile userdata can be invalidated during login or a world swap.
@@ -356,24 +337,34 @@ local function objectTile(o)
  return x%1>0.5 and math.ceil(x)or math.floor(x),math.floor(o.y/32)
 end
 local function occupancy()
- assert(present(activeStorage.world:upper())and loaded(activeStorage.world:upper()),"Storage scan requires loaded storage world")
+ local world=activeStorage and activeStorage.world and activeStorage.world:upper()
+ if not world or not present(world)or not loaded(world)then return nil end
+ local ok,objects=pcall(function()return bot:getWorld():getObjects()end)
+ if not ok or objects==nil then return nil end
+ local listed,iterator,state,first=pcall(pairs,objects)
+ if not listed then return nil end
  local cells={}
- for _,o in pairs(bot:getWorld():getObjects())do
-  local x,y=objectTile(o);local k=x..":"..y
-  local cell=cells[k]or{total=0,stacks=0};cells[k]=cell
-  cell.total=cell.total+(o.count or 1);cell.stacks=cell.stacks+1
+ for _,o in iterator,state,first do
+  if o and type(o.x)=="number"and type(o.y)=="number"then
+   local x,y=objectTile(o);local k=x..":"..y
+   local cell=cells[k]or{total=0,stacks=0};cells[k]=cell
+   cell.total=cell.total+(o.count or 1);cell.stacks=cell.stacks+1
+  end
  end
  return cells
 end
 local function capacity(x,y,cells)
  if not present(activeStorage.world:upper())or synced~=activeStorage.world:upper()then return nil,"world not synchronized" end
+ if not loaded(activeStorage.world:upper())then return nil,"world not loaded" end
  local t,s=tile(x,y),tile(x-1,y)
  if not t or not s then return nil,"missing tile" end
  -- Dropping/moving is not building: native getPath determines movement.
  -- Keep live world, foreground, capacity and exact-position checks.
  if t.fg~=0 then return 0,"occupied target" end
  if s.fg~=0 then return 0,"occupied stand" end
- local occ=(cells or occupancy())[x..":"..y]or{total=0,stacks=0}
+ local scanned=cells or occupancy()
+ if not scanned then return nil,"storage scan pending" end
+ local occ=scanned[x..":"..y]or{total=0,stacks=0}
  if occ.stacks>=20 or occ.total>=4000 then return 0,"full tile" end
  return 4000-occ.total,"available"
 end
@@ -437,28 +428,34 @@ local function dropItem(id,keep,custom)
     if pendingDrop then pause(100)end
    end
   elseif count(id)>keep then
-   local cells=occupancy();local found=false
-   local rejected={};local firstReason
-   local function reject(reason,x,y)
-    rejected[reason]=(rejected[reason]or 0)+1
-    if not firstReason then firstReason=reason.." at "..x..","..y end
-   end
-   while cursor.y>=activeStorage.min_y do
-    local x,y=cursor.x,cursor.y
-    local room,reason=capacity(x,y,cells)
-    if room and room>0 then
-     if walk(x-1,y)then
-      if sendDrop(id,x,y,keep)then found=true;break end
-      reject("position/tile changed",x,y)
-     else reject("no path",x,y)end
-    else reject(reason or "unavailable",x,y)end
-    advance()
-   end
-   if not found then
-    local reasons={};for reason,n in pairs(rejected)do reasons[#reasons+1]=reason.."="..n end;table.sort(reasons)
-    note("Storage drop blocked: item="..id.." carried="..count(id).." world="..name().." | "..table.concat(reasons,", ").." | "..tostring(firstReason))
-    health(name(),"storage_blocked","Drop grid full or unreachable: "..table.concat(reasons,", "),{kind="storage"})
-    resetCursor();pause(1000)
+   local cells=occupancy()
+   if not cells then
+    note("Storage scan waiting for loaded "..activeStorage.world:upper().." world; current="..name())
+    pause(500)
+   else
+    local found=false
+    local rejected={};local firstReason
+    local function reject(reason,x,y)
+     rejected[reason]=(rejected[reason]or 0)+1
+     if not firstReason then firstReason=reason.." at "..x..","..y end
+    end
+    while cursor.y>=activeStorage.min_y do
+     local x,y=cursor.x,cursor.y
+     local room,reason=capacity(x,y,cells)
+     if room and room>0 then
+      if walk(x-1,y)then
+       if sendDrop(id,x,y,keep)then found=true;break end
+       reject("position/tile changed",x,y)
+      else reject("no path",x,y)end
+     else reject(reason or "unavailable",x,y)end
+     advance()
+    end
+    if not found then
+     local reasons={};for reason,n in pairs(rejected)do reasons[#reasons+1]=reason.."="..n end;table.sort(reasons)
+     note("Storage drop blocked: item="..id.." carried="..count(id).." world="..name().." | "..table.concat(reasons,", ").." | "..tostring(firstReason))
+     health(name(),"storage_blocked","Drop grid full or unreachable: "..table.concat(reasons,", "),{kind="storage"})
+     resetCursor();pause(1000)
+    end
    end
   end
  end
@@ -1247,7 +1244,7 @@ local function claimAssignedFarm(afterId,preferId)
    return claim.index
   end
   REMOTE:setPhase("waiting_farm")
-  note("Waiting for a farm slot"..(REMOTE.farmClaimError and (": "..tostring(REMOTE.farmClaimError)) or ""))
+  note("Waiting for a farm slot")
   local waitMs=math.max(500,(REMOTE.nextFarmClaim or 0)-(REMOTE.elapsed or 0))
   pause(math.min(3000,waitMs))
  end
@@ -1264,7 +1261,7 @@ local function ensureFarmClaim()
  local claim=REMOTE:claimFarm(nil,prefer)
  if claim and claim.farm_id==prefer then return true end
  REMOTE:setPhase("waiting_farm")
- note("Waiting for a farm slot"..(REMOTE.farmClaimError and (": "..tostring(REMOTE.farmClaimError)) or ""))
+ note("Waiting for a farm slot")
  return false
 end
 local function initialize(farmIndex)

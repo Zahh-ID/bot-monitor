@@ -83,17 +83,23 @@ return function(ctx)
  local function pathSteps(x,y)
   -- Copy coordinates before yielding: never retain native path-node userdata
   -- across a movement wait or reconnect.
-  local ok,steps=pcall(function()
-   local path=bot:getPath(x,y);local copy={}
-   if not path then return copy end
-   for _,p in ipairs(path)do
-    if type(p.x)~='number'or type(p.y)~='number'or p.x%1~=0 or p.y%1~=0 then return{}end
-    copy[#copy+1]={x=p.x,y=p.y}
-   end
-   return copy
-  end)
-  if not ok or #steps==0 then restartRoute('no path to '..x..','..y)end
-  return steps
+  if bot.x==x and bot.y==y then return {} end
+  for _=1,8 do
+   guard()
+   if bot.x==x and bot.y==y then return {} end
+   local ok,steps=pcall(function()
+    local path=bot:getPath(x,y);local copy={}
+    if not path then return copy end
+    for _,p in ipairs(path)do
+     if type(p.x)~='number'or type(p.y)~='number'or p.x%1~=0 or p.y%1~=0 then return{}end
+     copy[#copy+1]={x=p.x,y=p.y}
+    end
+    return copy
+   end)
+   if ok and steps and #steps>0 then return steps end
+   wait(500)
+  end
+  restartRoute('no path to '..x..','..y)
  end
  local function followPath(world,x,y)
   guard()
@@ -133,12 +139,15 @@ return function(ctx)
  local function arrive(world,x,y)
   -- A portal can update the world name before its new coordinates. Do not
   -- attempt correction/path validation against the previous world's position.
-  local stableAt,lastX,lastY
+  local stableAt,lastX,lastY,started=nil,nil,nil,ctx.now()
   while true do
    guard()
+   local current=here()
+   if current=='EXIT' and ctx.now()-started>=10000 then restartRoute('stuck on EXIT')end
+   if current~=world and current~='' and current~='EXIT' and ctx.now()-started>=45000 then restartRoute('arrival timeout')end
    local handoff=self.transit
    local oldPosition=handoff and bot.x==handoff.fromX and bot.y==handoff.fromY and(bot.x~=x or bot.y~=y)
-   if here()==world and readable()and not oldPosition then
+   if current==world and readable()and not oldPosition then
     if bot.x~=lastX or bot.y~=lastY then
      lastX,lastY=bot.x,bot.y;stableAt=ctx.now()
     end
@@ -178,9 +187,23 @@ return function(ctx)
    if here()~=world or bot.x~=x or bot.y~=y then return end
   end
  end
+ local function leaveExit()
+  local exitSince
+  while true do
+   guard()
+   local n=here()
+   if n~='' and n~='EXIT' then return end
+   if bot.status==BotStatus.online and n=='EXIT' then
+    exitSince=exitSince or ctx.now()
+    -- EXIT is an online hop. After it settles, warp instead of waiting forever.
+    if ctx.now()-exitSince>=10000 then return end
+   else exitSince=nil end
+   wait(1000)
+  end
+ end
  local function route()
   guard()
-  while here()==''or here()=='EXIT'do wait(1000)end
+  leaveExit()
   while ctx.now()<(self.lastWarp or -10000)+10000 do wait(1000)end
   guard();self.transit={world='BPJS',x=2,y=52,fromWorld=here(),fromX=bot.x,fromY=bot.y}
   ctx.warp('BPJS');self.lastWarp=ctx.now()

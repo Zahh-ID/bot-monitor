@@ -730,6 +730,27 @@ class ManagedRotationTests(unittest.TestCase):
         function bot:findPath()error('no movement to protected work')end
         assert(not api.service(2,2,2)and not api.service(3,2,3)and #actions==0 and remote.begin==0)
         """)
+    def test_storage_scan_waits_when_the_storage_world_is_not_loaded(self):
+        l=load();l.execute("""
+        inventory={[8623]=180};actions={}
+        local tiles,getObjects=storage.getTiles,storage.getObjects
+        local entered,unloaded=false,false
+        local warp=bot.warp
+        function bot:warp(n,door)
+         warp(self,n,door)
+         if n=='STORE'then entered=true end
+        end
+        function storage:getTiles()
+         if entered and current==storage and not unloaded then unloaded=true;return nil end
+         return tiles(self)
+        end
+        function storage:getObjects()
+         if unloaded then return getObjects(self)end
+         return getObjects(self)
+        end
+        assert(api.store(false))
+        assert(unloaded and inventory[8623]==80)
+        """)
     def test_tree_no_longer_ready_after_path_lookup_is_not_visited(self):
         l=load();l.execute("""
         actions={};order={};local path=bot.getPath

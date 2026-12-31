@@ -195,9 +195,9 @@ class AutoCureTests(unittest.TestCase):
 
     def test_missing_path_restarts_whole_route(self):
         l=load();l.execute("""
-        assert(cure:check());local path=bot.getPath;local rejected=false
+        assert(cure:check());local path=bot.getPath;local rejected,fails=false,0
         function bot:getPath(x,y)
-         if x==73 and y==26 and not rejected then rejected=true;return{}end
+         if x==73 and y==26 and fails<8 then rejected=true;fails=fails+1;return{}end
          return path(self,x,y)
         end
         cure:run();assert(rejected and bot.x==73 and bot.y==26)
@@ -225,10 +225,10 @@ class AutoCureTests(unittest.TestCase):
 
     def test_path_blocked_between_nodes_restarts_before_sending_blocked_step(self):
         l=load();l.execute("""
-        assert(cure:check());local path=bot.getPath;local blocked=false
+        assert(cure:check());local path=bot.getPath;local blocked,fails=false,0
         function bot:getPath(x,y)
-         if self.x==63 and self.y==29 and x==64 and y==29 and not blocked then
-          blocked=true;return{}
+         if self.x==63 and self.y==29 and x==64 and y==29 and fails<8 then
+          blocked=true;fails=fails+1;return{}
          end
          return path(self,x,y)
         end
@@ -282,6 +282,30 @@ class AutoCureTests(unittest.TestCase):
         cure:run();assert(bot.x==73 and bot.y==26)
         local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
         assert(warps==1,'coordinate synchronization triggered an unnecessary restart')
+        """)
+
+    def test_cure_route_warps_from_exit_instead_of_waiting_forever(self):
+        l=load();l.execute("""
+        world='EXIT';bot.x=0;bot.y=0
+        assert(cure:check());cure:run()
+        assert(world=='BPJS' and bot.x==73 and bot.y==26)
+        local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
+        assert(warps==1,'EXIT hop never warped to BPJS')
+        """)
+
+    def test_empty_path_is_retried_before_restarting_the_cure_route(self):
+        l=load();l.execute("""
+        assert(cure:check());local path,warp=bot.getPath,bot.warp;local misses=0
+        function bot:warp(n)
+         warp(self,n);self.x=4;self.y=50
+        end
+        function bot:getPath(x,y)
+         if world=='BPJS'and x==2 and y==52 and misses<3 then misses=misses+1;return{}end
+         return path(self,x,y)
+        end
+        cure:run();assert(misses==3 and bot.x==73 and bot.y==26)
+        local warps=0;for _,a in ipairs(actions)do if a[1]=='warp'then warps=warps+1 end end
+        assert(warps==1,'temporary empty path restarted the cure route')
         """)
 
 

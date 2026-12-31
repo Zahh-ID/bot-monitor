@@ -23,9 +23,9 @@ return function(options)
  assert(HttpClient and type(HttpClient.new)=='function','Native Lucifer HttpClient unavailable')
  assert(Method and Method.post~=nil,'Native Lucifer Method.post unavailable')
  self.instance=tostring(bot.name or self.index)..':'..tostring({}):gsub('%s','')..':'..math.random(100000,999999999)
- self.version='2026-12-30.1'
+ self.version='2026-12-31.1'
  local function log(s)bot:getLog():append('[RootControl] '..s)end
- log('Runner 2026-12-30.1; bot-level crop routing; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
+ log('Runner 2026-12-31.1; garland then corpse claims; cure EXIT warp; storage scan wait; dashboard health and ordered stock; Auto Cure; HTTP suspended offline')
  self.healthReports={};self.healthKnown={};self.transfers={};self.transferSequence=0;self.farmReports={};self.deferredScans={}
  self.completedVisits={};self.visitSequence=0
  function self:serverNow()

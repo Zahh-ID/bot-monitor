@@ -110,7 +110,7 @@ test('server prioritizes farms still waiting for a full scan',async()=>{
   assert.equal(a.world,'FARM1');
 });
 
-test('every claim prefers ready corpse or garland before other crops',async()=>{
+test('every claim prefers ready garland, then corpse, before other crops',async()=>{
   const {store,raw}=simulated(1);
   store.context=async req=>({
     bot:{_id:req.bot_index,session:'S'+req.bot_index,level:13},
@@ -133,9 +133,9 @@ test('every claim prefers ready corpse or garland before other crops',async()=>{
     ['GAR1:8634',{trees:100,ready:30,growing:70,observed_at:new Date(1000)}]
   ]);
   const first=await store.claim_farm(raw(1,{after_farm_id:'monk'}));
-  assert.equal(first.world,'COR1');
-  const second=await store.claim_farm(raw(2,{after_farm_id:'corpse'}));
-  assert.equal(second.world,'GAR1');
+  assert.equal(first.world,'GAR1');
+  const second=await store.claim_farm(raw(2,{after_farm_id:'garland'}));
+  assert.equal(second.world,'COR1');
 });
 
 test('other crops are used only when corpse and garland are not ready',async()=>{
